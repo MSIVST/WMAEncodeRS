@@ -1,0 +1,28 @@
+[package]
+name = "wmaencode"
+version = "0.3.0"
+edition = "2021"
+description = "Command-line interface to the Windows Media Audio encoder (Rust port of lvqcl's WMAEncode)"
+
+[[bin]]
+name = "wmaencode"
+path = "src/main.rs"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_WindowsMediaFormat",
+    "Win32_System_SystemServices",
+]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

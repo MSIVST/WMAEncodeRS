@@ -1,0 +1,344 @@
+// wmaencode: command-line interface to the Windows Media Audio encoder.
+// Rust port of lvqcl's WMAEncode. Mirrors enc_wma.cpp.
+//
+// All `unsafe` is confined to the encoder module (the COM/FFI boundary); the
+// rest of the crate is unsafe-free and the compiler enforces it here:
+#![deny(unsafe_code)]
+
+mod encoder;
+mod params;
+mod util;
+mod wav;
+
+use std::io::Write as _;
+
+use encoder::{WmaCodec, WmaEncoder, Wformat};
+use params::{Codec, Mode, Params};
+use util::{
+    AppError, Progress, Result, ERROR_CANNOT_OPEN_OUTFILE, ERROR_INCORRECT_ARGS,
+    ERROR_INSUFFICIENT_ARGS, SUCCESS,
+};
+use wav::{WavReader, STDIN_NAME};
+
+/// Write to stdout, silently tolerating a closed pipe (e.g. `... | head`).
+fn emit(s: &str) {
+    let _ = std::io::stdout().write_all(s.as_bytes());
+}
+
+const PROGRAM: &str = "WmaEncode";
+const VERSION: &str = "0.3.0";
+
+fn main() -> std::process::ExitCode {
+    let code = real_main();
+    std::process::ExitCode::from((code & 0xFF) as u8)
+}
+
+fn real_main() -> i32 {
+    let _com = match encoder::initialize_com() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("{e}");
+            return e.code;
+        }
+    };
+    match run() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            e.code
+        }
+    }
+    // `_com` drops here, after `run` has dropped the encoder -> CoUninitialize.
+}
+
+fn run() -> Result<i32> {
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.len() == 1 {
+        print_usage(&argv[0]);
+        return Ok(ERROR_INSUFFICIENT_ARGS);
+    }
+
+    let mut par = Params::parse(&argv)?;
+
+    if par.help {
+        print_help(&argv[0]);
+        return Ok(SUCCESS);
+    }
+    if par.print_formats {
+        WmaEncoder::print_formats()?;
+        return Ok(SUCCESS);
+    }
+    if par.priority {
+        encoder::set_idle_priority();
+    }
+
+    let (source_name, dest_name) = match (&par.source_name, &par.dest_name) {
+        (Some(s), Some(d)) => (s.clone(), d.clone()),
+        _ => {
+            print_usage(&argv[0]);
+            return Ok(ERROR_INSUFFICIENT_ARGS);
+        }
+    };
+    let input_stdin = source_name == STDIN_NAME;
+
+    // "-" as the output means stdout. ASF needs a seekable sink, so we encode
+    // to a temp file and stream it to stdout afterwards (enables piping into
+    // e.g. Foobar2000 or other tools).
+    let output_to_stdout = dest_name == STDIN_NAME;
+    let real_out = if output_to_stdout {
+        std::env::temp_dir()
+            .join(format!("wmaenc_out_{}.wma", std::process::id()))
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        dest_name.clone()
+    };
+
+    let codec = match par.codec {
+        Codec::Voice => WmaCodec::Voice,
+        Codec::Professional => WmaCodec::Professional,
+        Codec::Lossless => WmaCodec::Lossless,
+        Codec::Standard | Codec::Undef => WmaCodec::Standard,
+    };
+
+    // Default mode (mirrors enc_wma.cpp).
+    if par.mode == Mode::Undef {
+        par.mode = if codec == WmaCodec::Lossless {
+            Mode::Vbr
+        } else if codec == WmaCodec::Voice {
+            Mode::Cbr
+        } else if par.quality < 0 {
+            Mode::Cbr
+        } else {
+            Mode::Vbr
+        };
+    }
+
+    let (is_vbr, num_passes) = match par.mode {
+        Mode::Cbr => (false, 1),
+        Mode::Cbr2pass => (false, 2),
+        Mode::Vbr => (true, 1),
+        Mode::Abr2pass => (true, 2),
+        Mode::Undef => (false, 1),
+    };
+
+    // Quality (VBR) or bitrate (other modes).
+    let qb = if par.mode == Mode::Vbr {
+        if codec == WmaCodec::Lossless {
+            100
+        } else if par.quality <= 0 {
+            eprintln!("Quality must be set for VBR mode");
+            return Ok(ERROR_INCORRECT_ARGS);
+        } else {
+            par.quality
+        }
+    } else {
+        let b = par.bitrate;
+        if b <= 0 {
+            128
+        } else {
+            b
+        }
+    };
+
+    // Only standard/pro 2-pass over stdin needs input buffering.
+    let need_buffer = !(codec == WmaCodec::Voice || codec == WmaCodec::Lossless)
+        && num_passes == 2
+        && input_stdin;
+
+    let mut source = if par.raw_input {
+        WavReader::open_raw(
+            &source_name,
+            par.raw_channels as u32,
+            par.raw_bitdepth as u32,
+            par.raw_samplerate as u32,
+            need_buffer,
+        )?
+    } else {
+        WavReader::open(&source_name, par.ignorelength, need_buffer)?
+    };
+
+    let wav = Wformat {
+        sample_rate: source.format.sample_rate,
+        bits_per_sample: source.format.bits_per_sample,
+        n_channels: source.format.n_channels,
+    };
+
+    if par.out_samplerate < 1000 {
+        par.out_samplerate = samplerate_khz(par.out_samplerate);
+    }
+
+    let mut wma = Wformat {
+        sample_rate: if par.out_samplerate > 0 { par.out_samplerate as u32 } else { wav.sample_rate },
+        bits_per_sample: if par.out_bitdepth > 0 { par.out_bitdepth as u32 } else { wav.bits_per_sample },
+        n_channels: if par.out_channels > 0 { par.out_channels as u32 } else { wav.n_channels },
+    };
+
+    let mut encoder = WmaEncoder::new()?;
+    if !encoder.open(codec, is_vbr, num_passes, qb, &wav, &mut wma)? {
+        eprintln!("Requested encoder not found");
+        return Ok(ERROR_INCORRECT_ARGS);
+    }
+
+    for (name, value) in &par.tags {
+        encoder.add_tag(name, value);
+    }
+
+    // Block size to feed the encoder.
+    let mut to_read_samples = wav.sample_rate as usize; // chooseSampleBlockSize
+    if par.blocksize > 0 {
+        to_read_samples = par.blocksize as usize;
+    } else if par.blocksize == -1 && !input_stdin {
+        let sl = source.length_in_samples();
+        if sl > 0 && sl <= 100_000_000 {
+            to_read_samples = sl as usize;
+        }
+    }
+
+    let sample_size = (wav.n_channels * (wav.bits_per_sample / 8)) as usize;
+    let mut arr = vec![0u8; to_read_samples * sample_size];
+
+    let mut total_samples = source.length_in_samples();
+    let mut indicator = Progress::new();
+
+    encoder.start(&real_out)?;
+
+    if num_passes == 2 {
+        if !par.silent {
+            indicator.init("Start preprocess", wav.sample_rate as u64, total_samples);
+            indicator.begin();
+        }
+        encoder.start_preprocess()?;
+        loop {
+            let n = source.read_samples(&mut arr, to_read_samples)?;
+            if n == 0 {
+                break;
+            }
+            encoder.preprocess(&arr, n as u32)?;
+            if !par.silent {
+                indicator.advance(source.samples_rd());
+            }
+        }
+        encoder.end_preprocess()?;
+        total_samples = source.act_length_in_samples();
+        if !par.silent {
+            indicator.done();
+        }
+        source.rewind()?;
+    }
+
+    if !par.silent {
+        indicator.init("Start encoding", wav.sample_rate as u64, total_samples);
+        indicator.begin();
+    }
+    loop {
+        let n = source.read_samples(&mut arr, to_read_samples)?;
+        if n == 0 {
+            break;
+        }
+        encoder.write(&arr, n as u32)?;
+        if !par.silent {
+            indicator.advance(source.samples_rd());
+        }
+    }
+    if !par.silent {
+        indicator.done();
+    }
+    encoder.close()?;
+
+    // Stream the encoded file to stdout if requested, then clean up the temp.
+    if output_to_stdout {
+        let mut f = std::fs::File::open(&real_out)
+            .map_err(|_| AppError::new("Cannot read encoded output", ERROR_CANNOT_OPEN_OUTFILE))?;
+        {
+            let stdout = std::io::stdout();
+            let mut lock = stdout.lock();
+            std::io::copy(&mut f, &mut lock)
+                .map_err(|_| AppError::new("Cannot write to stdout", ERROR_CANNOT_OPEN_OUTFILE))?;
+            let _ = lock.flush();
+        }
+        drop(f);
+        let _ = std::fs::remove_file(&real_out);
+    }
+
+    Ok(SUCCESS)
+}
+
+fn samplerate_khz(freq: i32) -> i32 {
+    match freq {
+        11 => 11025,
+        22 => 22050,
+        44 => 44100,
+        88 => 88200,
+        176 => 176400,
+        f => f * 1000,
+    }
+}
+
+fn exe_basename(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| PROGRAM.to_string())
+}
+
+fn print_usage(exe: &str) {
+    let name = exe_basename(exe);
+    emit(&format!(
+        "{exe} ver.{VERSION}: command-line interface to MS WMA encoder (uses Windows Media Format runtime)\n\
+\n\
+Usage:\n\
+\t{name} <input> [output] [options]\n\
+\t<input>: .WAV PCM file; \"-\" means stdin\n\
+\toutput: output file (stdout not allowed)\n\
+Options:\n\
+\t--quality <n>, -q <n>: set VBR quality; n = (10,25,50,75,90,98)\n\
+\t--bitrate <n>, -b <n>: set bitrate to <n> kbps\n\
+\n\
+type {name} --help for a complete list of options\n"
+    ));
+}
+
+fn print_help(exe: &str) {
+    let name = exe_basename(exe);
+    emit(&format!(
+        "Usage:\n\
+\t{name} <input> [output] [options]\n\
+\t<input>: .WAV PCM file; \"-\" means stdin\n\
+\toutput: output file (stdout not allowed)\n"
+    ));
+    emit(
+        "Options:\n\
+\t--quality <n>, -q <n>: set VBR quality; n = (10,25,50,75,90,98)\n\
+\t--bitrate <n>, -b <n>: set bitrate to <n> kbps (default = 128)\n\
+\t--codec, -c:           select codec\n\
+\t\tstandard,     std - WMA standard (default)\n\
+\t\tprofessional, pro - WMA professional\n\
+\t\tlossless,     lsl - WMA lossless\n\
+\t\tvoice             - WMA voice\n\
+\t--mode, -m:            select encoding mode\n\
+\t\tcbr      - CBR (default)\n\
+\t\tcbr2pass - CBR two-pass\n\
+\t\tvbr      - VBR (quality-based)\n\
+\t\tvbr2pass - VBR two-pass (bitrate-based)\n\
+\t--out-samplerate n:    choose output format with n samples per second\n\
+\t--out-channels n:      choose output format with n channels\n\
+\t--out-bitdepth n:      choose output format with n bits per sample\n\
+\t--ignorelength, -i:    ignore length in WAV header\n\
+\t--bufferstdin:         buffer data from stdin for 2pass encoding in RAM\n\
+\tOptions for raw PCM input:\n\
+\t--raw:                 input is raw PCM data (headerless)\n\
+\t--raw-samplerate:      sample rate (default = 44100)\n\
+\t--raw-channels:        number of channels (default = 2)\n\
+\t--raw-bitdepth:        bit depth (default = 16)\n\
+Other options:\n\
+\t--priority, --nice:    set low priority\n\
+\t--silent, -s:          suppress progress messages\n\
+\t--print-formats:       print all available codecs and formats\n\
+\t--help, -h:            show this text\n\
+Tagging options:\n\
+\t--title <x>, --tracknumber <x>, --artist <x>, --album <x>,\n\
+\t--year <x>, --genre <x>, --composer <x>, --albumartist <x>,\n\
+\t--discnumber <x>, --comment <x>  or --tag <name>=<value>\n"
+    );
+}
