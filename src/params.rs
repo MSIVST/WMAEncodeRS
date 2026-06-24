@@ -42,14 +42,17 @@ pub struct Params {
 
     pub priority: bool,
     pub help: bool,
+    pub long_help: bool,
     pub print_formats: bool,
     pub silent: bool,
+    pub verbose: bool,
     pub xwma: bool,
 
     pub blocksize: i32,
 
     pub source_name: Option<String>,
     pub dest_name: Option<String>,
+    pub dest_explicit: bool,
 
     pub tags: Vec<(String, String)>,
 }
@@ -72,12 +75,15 @@ impl Default for Params {
             raw_bitdepth: 16,
             priority: false,
             help: false,
+            long_help: false,
             print_formats: false,
             silent: false,
+            verbose: false,
             xwma: false,
             blocksize: 0,
             source_name: None,
             dest_name: None,
+            dest_explicit: false,
             tags: Vec::new(),
         }
     }
@@ -155,6 +161,8 @@ impl Params {
                     "bufferstdin" => p.bufferstdin = true,
                     "priority" | "nice" => p.priority = true,
                     "help" => p.help = true,
+                    "longhelp" | "help-all" | "long-help" => p.long_help = true,
+                    "verbose" => p.verbose = true,
                     "print-formats" | "formats" => p.print_formats = true,
                     "silent" => p.silent = true,
                     "xwma" => p.xwma = true,
@@ -198,6 +206,7 @@ impl Params {
                     'h' => p.help = true,
                     'i' => p.ignorelength = true,
                     's' => p.silent = true,
+                    'v' => p.verbose = true,
                     'q' => { p.quality = atoi(&value_for!("-q", rest)); consumed_value = true; }
                     'b' => { p.bitrate = atoi(&value_for!("-b", rest)); consumed_value = true; }
                     'c' => { let v = value_for!("-c", rest); p.set_codec(&v)?; consumed_value = true; }
@@ -216,6 +225,7 @@ impl Params {
         }
         if let Some(d) = positionals.get(1) {
             p.dest_name = Some(d.clone());
+            p.dest_explicit = true;
         }
 
         // Derive output name from input if not given (mirrors params.cpp).

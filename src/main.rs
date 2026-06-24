@@ -5,6 +5,7 @@
 // rest of the crate is unsafe-free and the compiler enforces it here:
 #![deny(unsafe_code)]
 
+mod decode;
 mod encoder;
 mod params;
 mod util;
@@ -35,6 +36,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn real_main() -> i32 {
+    encoder::set_console_utf8(); // render UTF-8 text correctly, avoid mojibake
     let _com = match encoder::initialize_com() {
         Ok(g) => g,
         Err(e) => {
@@ -53,7 +55,11 @@ fn real_main() -> i32 {
 }
 
 fn run() -> Result<i32> {
-    let argv: Vec<String> = std::env::args().collect();
+    // args_os + lossy conversion: never panics on non-Unicode arguments
+    // (valid Unicode, incl. CJK filenames/tags, round-trips losslessly).
+    let argv: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     if argv.len() == 1 {
         print_usage(&argv[0]);
         return Ok(ERROR_INSUFFICIENT_ARGS);
@@ -61,6 +67,10 @@ fn run() -> Result<i32> {
 
     let mut par = Params::parse(&argv)?;
 
+    if par.long_help {
+        print_long_help(&argv[0]);
+        return Ok(SUCCESS);
+    }
     if par.help {
         print_help(&argv[0]);
         return Ok(SUCCESS);
@@ -71,6 +81,24 @@ fn run() -> Result<i32> {
     }
     if par.priority {
         encoder::set_idle_priority();
+    }
+
+    // Decode mode (bidirectional): a .wma input is decoded to WAV.
+    if let Some(src) = par.source_name.clone() {
+        let low = src.to_lowercase();
+        if low.ends_with(".wma") || low.ends_with(".xwma") {
+            let out = if par.dest_explicit {
+                par.dest_name.clone().unwrap_or_default()
+            } else {
+                let base = src.rfind('.').map(|d| &src[..d]).unwrap_or(&src);
+                format!("{base}.wav")
+            };
+            if par.verbose {
+                eprintln!("decoding {src} -> {out}");
+            }
+            decode::wma_to_wav(&src, &out, par.verbose)?;
+            return Ok(SUCCESS);
+        }
     }
 
     let (source_name, dest_name) = match (&par.source_name, &par.dest_name) {
@@ -179,6 +207,28 @@ fn run() -> Result<i32> {
     if !encoder.open(codec, is_vbr, num_passes, qb, &wav, &mut wma)? {
         eprintln!("Requested encoder not found");
         return Ok(ERROR_INCORRECT_ARGS);
+    }
+
+    if par.verbose {
+        let codec_name = match codec {
+            WmaCodec::Voice => "WMA Voice",
+            WmaCodec::Standard => "WMA Standard",
+            WmaCodec::Professional => "WMA Professional",
+            WmaCodec::Lossless => "WMA Lossless",
+        };
+        let rate = if is_vbr && par.mode == Mode::Vbr {
+            format!("VBR quality {qb}")
+        } else {
+            format!("{qb} kbps")
+        };
+        let container = if xwma_out { "xWMA (RIFF)" } else { "WMA (ASF)" };
+        eprintln!("input : {} Hz, {} ch, {}-bit PCM", wav.sample_rate, wav.n_channels, wav.bits_per_sample);
+        eprintln!(
+            "output: {codec_name}, {rate}, {} pass(es), {container}",
+            num_passes
+        );
+        eprintln!("  real: {} Hz, {} ch, {}-bit", wma.sample_rate, wma.n_channels, wma.bits_per_sample);
+        eprintln!("  dest: {dest_name}");
     }
 
     for (name, value) in &par.tags {
@@ -342,13 +392,14 @@ fn print_help(exe: &str) {
     emit(&format!(
         "Usage:\n\
 \t{name} <input> [output] [options]\n\
-\t<input>: .WAV PCM file; \"-\" means stdin\n\
-\toutput: output file (stdout not allowed)\n"
+\t<input>:  .WAV/PCM to encode, or .wma to decode; \"-\" means stdin\n\
+\toutput:   output file; .xwma -> xWMA; .wav (from .wma input) -> decode;\n\
+\t          \"-\" -> stdout; omitted -> derived from input\n"
     ));
     emit(
         "Options:\n\
 \t--quality <n>, -q <n>: set VBR quality; n = (10,25,50,75,90,98)\n\
-\t--bitrate <n>, -b <n>: set bitrate to <n> kbps (default = 128)\n\
+\t--bitrate <n>, -b <n>: set bitrate to <n> kbps (default = 128; xWMA = 48)\n\
 \t--codec, -c:           select codec\n\
 \t\tstandard,     std - WMA standard (default)\n\
 \t\tprofessional, pro - WMA professional\n\
@@ -359,6 +410,7 @@ fn print_help(exe: &str) {
 \t\tcbr2pass - CBR two-pass\n\
 \t\tvbr      - VBR (quality-based)\n\
 \t\tvbr2pass - VBR two-pass (bitrate-based)\n\
+\t--xwma:                emit xWMA (RIFF/XWMA for XAudio2); auto for .xwma\n\
 \t--out-samplerate n:    choose output format with n samples per second\n\
 \t--out-channels n:      choose output format with n channels\n\
 \t--out-bitdepth n:      choose output format with n bits per sample\n\
@@ -371,12 +423,47 @@ fn print_help(exe: &str) {
 \t--raw-bitdepth:        bit depth (default = 16)\n\
 Other options:\n\
 \t--priority, --nice:    set low priority\n\
+\t--verbose, -v:         print format details to stderr\n\
 \t--silent, -s:          suppress progress messages\n\
 \t--print-formats:       print all available codecs and formats\n\
 \t--help, -h:            show this text\n\
+\t--longhelp:            show extended help with examples\n\
 Tagging options:\n\
 \t--title <x>, --tracknumber <x>, --artist <x>, --album <x>,\n\
 \t--year <x>, --genre <x>, --composer <x>, --albumartist <x>,\n\
 \t--discnumber <x>, --comment <x>  or --tag <name>=<value>\n"
     );
+}
+
+fn print_long_help(exe: &str) {
+    print_help(exe);
+    let name = exe_basename(exe);
+    emit(&format!(
+        "\nExamples:\n\
+\t{name} song.wav                      encode -> song.wma (Standard CBR 128k)\n\
+\t{name} song.wav out.wma -q 75        VBR quality 75\n\
+\t{name} song.wav out.wma -c pro -b 192\n\
+\t{name} song.wav out.wma -c lossless\n\
+\t{name} song.wav out.wma -m cbr2pass -b 96\n\
+\t{name} song.wav sfx.xwma -b 48       xWMA for XAudio2\n\
+\t{name} song.wma song.wav             decode WMA -> WAV (bidirectional)\n\
+\tcat song.wav | {name} -s - out.wma   WAV via stdin\n\
+\tcat song.wav | {name} -s - - > o.wma WMA via stdout (pipe)\n\
+\n\
+Modes & formats:\n\
+\tThe WMA encoder only supports specific (bitrate, sample rate, channels,\n\
+\tbit depth) combinations. {name} picks the closest supported format and may\n\
+\tresample/downmix; use --out-samplerate / --out-channels / --out-bitdepth to\n\
+\tsteer it, or --print-formats to list everything the system offers.\n\
+\n\
+xWMA:\n\
+\tAlways WMA2 (Standard) CBR; bitrates 20/32/48/64/96/160/192 kbps (default 48).\n\
+\tWritten with an accurate dpds seek table. xWMA->WAV decoding is not supported\n\
+\t(only .wma decodes).\n\
+\n\
+Notes:\n\
+\tOutput is unprotected (DRM-free). Encoding uses the built-in Windows Media\n\
+\truntime (wmvcore.dll); WMA/ASF cannot stream to a raw pipe, so stdout output\n\
+\tis staged through a temp file.\n"
+    ));
 }

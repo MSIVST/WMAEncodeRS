@@ -5,7 +5,8 @@ lvqcl's [WMAEncode](https://hydrogenaud.io/index.php/topic,90519.0.html), extend
 to also emit **xWMA** (the RIFF format used by XAudio2 in games, à la Microsoft's
 `xWMAEncode`). It turns WAV / raw PCM into fully-working `.wma` or `.xwma` using the
 **built-in Windows Media Format runtime** (`wmvcore.dll`) — the same encoder Windows
-itself uses — so output is maximally compatible and DRM-free.
+itself uses — so output is maximally compatible and DRM-free. It is **bidirectional**:
+a `.wma` input is decoded back to WAV.
 
 WAV/PCM -> WMA via the built-in Windows Media Format SDK (wmvcore).
 Supports **WMA Standard, Professional, Lossless, and Voice** in CBR / VBR / two-pass
@@ -25,6 +26,9 @@ output**.
 - **xWMA output** with an accurate `dpds` seek table (total length exact; seek
   points sub-millisecond), validated by round-tripping through Microsoft's
   `xwmaencode.exe`.
+- **Unicode-safe.** Non-ASCII filenames and tags (incl. CJK) are handled without
+  panic or mojibake; the console output code page is set to UTF-8 at startup.
+- **Bidirectional.** Encodes WAV→WMA/xWMA and decodes WMA→WAV.
 
 ## Build
 
@@ -56,7 +60,20 @@ WMAEncodeRS song.wav out.wma -c pro -b 192
 WMAEncodeRS song.wav out.wma -c lossless
 WMAEncodeRS song.wav out.wma -m cbr2pass -b 96
 WMAEncodeRS song.wav sfx.xwma -b 48       # xWMA for XAudio2 (48 kbps)
+WMAEncodeRS song.wma song.wav             # decode WMA -> WAV (bidirectional)
+WMAEncodeRS song.wav out.wma -v           # verbose: print format details
 ```
+
+### Decoding (WMA → WAV)
+
+A `.wma` input is decoded to a PCM WAV (output `.wav`, or derived if omitted):
+
+```sh
+WMAEncodeRS music.wma music.wav
+```
+
+Only `.wma` (ASF) decodes; `.xwma` decoding is not supported. (Decoded length may
+exceed the original — WMA adds encoder-delay padding.)
 
 ### xWMA (XAudio2) output
 
@@ -94,9 +111,10 @@ cat song.wav | WMAEncodeRS -s - -  > out.wma     # WAV in, WMA out via stdout
 --raw                   headerless raw PCM input
 --raw-samplerate / --raw-channels / --raw-bitdepth
 --priority, --nice      run at idle priority
+--verbose, -v           print format details to stderr
 --silent, -s            suppress progress
 --print-formats         list every codec/format the system supports
---help, -h              full help
+--help, -h              full help; --longhelp  extended help with examples
 Tagging: --title --tracknumber --artist --album --year --genre
          --composer --albumartist --discnumber --comment  --tag name=value
 ```

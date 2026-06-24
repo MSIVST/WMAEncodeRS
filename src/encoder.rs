@@ -37,6 +37,18 @@ impl Drop for ComGuard {
     }
 }
 
+/// Set the console output code page to UTF-8 so our UTF-8 text (filenames,
+/// tag values, etc.) renders correctly instead of as mojibake on a legacy
+/// code-page console. Harmless when output is redirected to a file/pipe.
+pub fn set_console_utf8() {
+    use windows::Win32::System::Console::SetConsoleOutputCP;
+    const CP_UTF8: u32 = 65001;
+    // SAFETY: SetConsoleOutputCP just sets a per-console attribute.
+    unsafe {
+        let _ = SetConsoleOutputCP(CP_UTF8);
+    }
+}
+
 /// Lower this process to idle priority (mirrors setIdlePriority).
 pub fn set_idle_priority() {
     // SAFETY: GetCurrentProcess yields a pseudo-handle; SetPriorityClass on it

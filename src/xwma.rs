@@ -49,6 +49,11 @@ pub fn write_from_asf(
     // Pass 2: decode the stream to PCM to get the exact total decoded byte count.
     let total_bytes = unsafe { decoded_total_bytes(&wpath)? };
 
+    // xWMA / RIFF sizes are 32-bit; refuse rather than silently truncate.
+    if data.len() as u64 > u32::MAX as u64 || total_bytes > u32::MAX as u64 {
+        return Err(AppError::new("xWMA output too large (>4 GB)", ERROR_CANNOT_OPEN_OUTFILE));
+    }
+
     // Build dpds: cumulative decoded bytes at each packet boundary. The boundary
     // for packet i is the start time of packet i+1; the final entry is pinned to
     // the exact decoded total. Values are clamped monotonic and within total.
