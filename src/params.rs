@@ -44,6 +44,7 @@ pub struct Params {
     pub help: bool,
     pub print_formats: bool,
     pub silent: bool,
+    pub xwma: bool,
 
     pub blocksize: i32,
 
@@ -73,6 +74,7 @@ impl Default for Params {
             help: false,
             print_formats: false,
             silent: false,
+            xwma: false,
             blocksize: 0,
             source_name: None,
             dest_name: None,
@@ -155,6 +157,7 @@ impl Params {
                     "help" => p.help = true,
                     "print-formats" | "formats" => p.print_formats = true,
                     "silent" => p.silent = true,
+                    "xwma" => p.xwma = true,
                     "raw" => p.raw_input = true,
                     "raw-samplerate" => p.raw_samplerate = atoi(&value_for!("--raw-samplerate", inline)),
                     "raw-channels" => p.raw_channels = atoi(&value_for!("--raw-channels", inline)),

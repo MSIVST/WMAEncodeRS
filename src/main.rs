@@ -9,6 +9,7 @@ mod encoder;
 mod params;
 mod util;
 mod wav;
+mod xwma;
 
 use std::io::Write as _;
 
@@ -25,8 +26,8 @@ fn emit(s: &str) {
     let _ = std::io::stdout().write_all(s.as_bytes());
 }
 
-const PROGRAM: &str = "WmaEncode";
-const VERSION: &str = "0.3.0";
+const PROGRAM: &str = "WMAEncodeRS";
+const VERSION: &str = "0.4.0";
 
 fn main() -> std::process::ExitCode {
     let code = real_main();
@@ -80,19 +81,19 @@ fn run() -> Result<i32> {
         }
     };
     let input_stdin = source_name == STDIN_NAME;
-
-    // "-" as the output means stdout. ASF needs a seekable sink, so we encode
-    // to a temp file and stream it to stdout afterwards (enables piping into
-    // e.g. Foobar2000 or other tools).
     let output_to_stdout = dest_name == STDIN_NAME;
-    let real_out = if output_to_stdout {
-        std::env::temp_dir()
-            .join(format!("wmaenc_out_{}.wma", std::process::id()))
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        dest_name.clone()
-    };
+
+    // xWMA output (RIFF/XWMA for XAudio2): requested via --xwma or a .xwma name.
+    // It is always WMA2 (Standard) CBR; default 48 kbps.
+    let xwma_out =
+        par.xwma || (!output_to_stdout && dest_name.to_lowercase().ends_with(".xwma"));
+    if xwma_out {
+        par.codec = Codec::Standard;
+        par.mode = Mode::Cbr;
+        if par.bitrate <= 0 {
+            par.bitrate = 48;
+        }
+    }
 
     let codec = match par.codec {
         Codec::Voice => WmaCodec::Voice,
@@ -201,7 +202,19 @@ fn run() -> Result<i32> {
     let mut total_samples = source.length_in_samples();
     let mut indicator = Progress::new();
 
-    encoder.start(&real_out)?;
+    // The encoder always writes ASF. For xWMA or stdout we encode to a temp
+    // file and post-process; otherwise we write straight to the destination.
+    let pid = std::process::id();
+    let encode_target = if xwma_out || output_to_stdout {
+        std::env::temp_dir()
+            .join(format!("wmaenc_asf_{pid}.wma"))
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        dest_name.clone()
+    };
+
+    encoder.start(&encode_target)?;
 
     if num_passes == 2 {
         if !par.silent {
@@ -246,9 +259,34 @@ fn run() -> Result<i32> {
     }
     encoder.close()?;
 
-    // Stream the encoded file to stdout if requested, then clean up the temp.
-    if output_to_stdout {
-        let mut f = std::fs::File::open(&real_out)
+    // Post-process: repackage to xWMA and/or stream to stdout.
+    // `payload` is the file whose bytes should go to stdout (if any).
+    let payload: Option<String> = if xwma_out {
+        let xwma_path = if output_to_stdout {
+            std::env::temp_dir()
+                .join(format!("wmaenc_out_{pid}.xwma"))
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            dest_name.clone()
+        };
+        xwma::write_from_asf(
+            &encode_target,
+            &xwma_path,
+            wma.sample_rate,
+            wma.n_channels,
+            (qb as u32) * 1000,
+        )?;
+        let _ = std::fs::remove_file(&encode_target); // drop the temp ASF
+        output_to_stdout.then_some(xwma_path)
+    } else if output_to_stdout {
+        Some(encode_target.clone())
+    } else {
+        None
+    };
+
+    if let Some(p) = payload {
+        let mut f = std::fs::File::open(&p)
             .map_err(|_| AppError::new("Cannot read encoded output", ERROR_CANNOT_OPEN_OUTFILE))?;
         {
             let stdout = std::io::stdout();
@@ -258,7 +296,7 @@ fn run() -> Result<i32> {
             let _ = lock.flush();
         }
         drop(f);
-        let _ = std::fs::remove_file(&real_out);
+        let _ = std::fs::remove_file(&p);
     }
 
     Ok(SUCCESS)
