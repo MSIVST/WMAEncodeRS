@@ -6,6 +6,7 @@ WAV (or raw PCM) into fully-working `.wma` files using the **built-in Windows Me
 Format runtime** (`wmvcore.dll`) — the same encoder Windows itself uses — so output
 is maximally compatible and DRM-free.
 
+WAV/PCM -> WMA via the built-in Windows Media Format SDK (wmvcore). 
 Supports **WMA Standard, Professional, Lossless, and Voice**, in CBR / VBR /
 two-pass modes, with tagging, raw-PCM input, stdin input, and stdout piping.
 
