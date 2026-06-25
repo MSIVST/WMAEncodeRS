@@ -371,6 +371,12 @@ impl WmaEncoder {
                     if fmt_count == 0 {
                         continue;
                     }
+                    // WMA Voice (tag 0x0A) ignores VBR/two-pass — its format list
+                    // is identical across modes, so list it once (CBR 1-pass) only.
+                    let tag = unsafe { get_format_tag(&codec_info, codec_index, 0)? };
+                    if tag == WmaCodec::Voice as u16 && (is_vbr || num_passes > 1) {
+                        continue;
+                    }
                     let _ = writeln!(out, "{} {num_passes}-pass mode", if is_vbr { "VBR" } else { "CBR" });
                     for fmt_index in 0..fmt_count {
                         let desc = unsafe {
@@ -402,6 +408,18 @@ unsafe fn get_codec_name(ci: &IWMCodecInfo3, idx: u32) -> Result<String> {
     Ok(String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string())
 }
 
+/// Read the WAVEFORMATEX format tag of a codec's format (0 if unavailable).
+unsafe fn get_format_tag(ci: &IWMCodecInfo3, cidx: u32, fidx: u32) -> Result<u16> {
+    let sc: IWMStreamConfig = ci.GetCodecFormat(&WMMEDIATYPE_Audio, cidx, fidx)?;
+    let props: IWMMediaProps = sc.cast()?;
+    let (_storage, ptype) = read_media_type(|p, c| props.GetMediaType(p, c))?;
+    if (*ptype).cbFormat < std::mem::size_of::<WAVEFORMATEX>() as u32 {
+        return Ok(0);
+    }
+    let wave = (*ptype).pbFormat as *const WAVEFORMATEX;
+    Ok((*wave).wFormatTag)
+}
+
 unsafe fn get_codec_format_desc(ci: &IWMCodecInfo3, cidx: u32, fidx: u32) -> Result<String> {
     let mut size: u32 = 0;
     ci.GetCodecFormatDesc(
@@ -425,7 +443,7 @@ unsafe fn get_codec_format_desc(ci: &IWMCodecInfo3, cidx: u32, fidx: u32) -> Res
 }
 
 /// Find the codec/format indices matching the request (mirrors getCodecFormat).
-fn get_codec_format(
+pub(crate) fn get_codec_format(
     ci: &IWMCodecInfo3,
     codec: WmaCodec,
     is_vbr: bool,

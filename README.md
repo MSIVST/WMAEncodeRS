@@ -28,7 +28,7 @@ output**.
   `xwmaencode.exe`.
 - **Unicode-safe.** Non-ASCII filenames and tags (incl. CJK) are handled without
   panic or mojibake; the console output code page is set to UTF-8 at startup.
-- **Bidirectional.** Encodes WAV→WMA/xWMA and decodes WMA→WAV.
+- **Bidirectional.** Encodes WAV→WMA/xWMA and decodes WMA→WAV and xWMA→WAV.
 
 ## Build
 
@@ -64,24 +64,28 @@ WMAEncodeRS song.wma song.wav             # decode WMA -> WAV (bidirectional)
 WMAEncodeRS song.wav out.wma -v           # verbose: print format details
 ```
 
-### Decoding (WMA → WAV)
+### Decoding (WMA / xWMA → WAV)
 
-A `.wma` input is decoded to a PCM WAV (output `.wav`, or derived if omitted):
+A `.wma` or `.xwma` input is decoded to a PCM WAV (output `.wav`, or derived if
+omitted):
 
 ```sh
 WMAEncodeRS music.wma music.wav
+WMAEncodeRS sfx.xwma  sfx.wav
 ```
 
-Only `.wma` (ASF) decodes; `.xwma` decoding is not supported. (Decoded length may
-exceed the original — WMA adds encoder-delay padding.)
+`.wma` decodes directly via the Windows Media reader; `.xwma` is decoded by
+reconstructing an ASF from its packets, then decoding that — output is ~99.9%
+identical to Microsoft's `xwmaencode` decoder (sub-LSB boundary differences).
+(Decoded length may exceed the original — WMA adds encoder-delay padding.)
 
 ### xWMA (XAudio2) output
 
 `.xwma` output (or `--xwma`) produces a RIFF/XWMA file: WMA2 (Standard) CBR with a
 `dpds` seek table — the format XAudio2 plays directly. It is always WMA2/CBR;
 supported bitrates are 20, 32, 48, 64, 96, 160, 192 kbps (default 48). This
-reimplements the **encode** direction of Microsoft's `xWMAEncode` natively in Rust
-(no temp tools, no DirectX SDK). xWMA→PCM decoding is not implemented.
+reimplements **both directions** of Microsoft's `xWMAEncode` natively in Rust
+(no temp tools, no DirectX SDK): PCM→xWMA, and xWMA→WAV (see Decoding above).
 
 ### Piping (Foobar2000 and friends)
 

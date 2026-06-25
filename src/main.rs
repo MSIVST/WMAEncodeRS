@@ -11,6 +11,7 @@ mod params;
 mod util;
 mod wav;
 mod xwma;
+mod xwma_decode;
 
 use std::io::Write as _;
 
@@ -96,7 +97,11 @@ fn run() -> Result<i32> {
             if par.verbose {
                 eprintln!("decoding {src} -> {out}");
             }
-            decode::wma_to_wav(&src, &out, par.verbose)?;
+            if low.ends_with(".xwma") {
+                xwma_decode::xwma_to_wav(&src, &out, par.verbose)?;
+            } else {
+                decode::wma_to_wav(&src, &out, par.verbose)?;
+            }
             return Ok(SUCCESS);
         }
     }
@@ -458,8 +463,8 @@ Modes & formats:\n\
 \n\
 xWMA:\n\
 \tAlways WMA2 (Standard) CBR; bitrates 20/32/48/64/96/160/192 kbps (default 48).\n\
-\tWritten with an accurate dpds seek table. xWMA->WAV decoding is not supported\n\
-\t(only .wma decodes).\n\
+\tWritten with an accurate dpds seek table. Both .wma and .xwma decode back to\n\
+\tWAV (give a .xwma/.wma input and a .wav output).\n\
 \n\
 Notes:\n\
 \tOutput is unprotected (DRM-free). Encoding uses the built-in Windows Media\n\

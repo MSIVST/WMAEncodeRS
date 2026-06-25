@@ -101,18 +101,19 @@ fn write_wav(path: &str, fmt: &PcmFormat, data: &[u8]) -> Result<()> {
     let avg = fmt.sample_rate * block_align;
     let data_size = data.len() as u32;
 
-    let mut out: Vec<u8> = Vec::with_capacity(44 + data.len());
+    let mut out: Vec<u8> = Vec::with_capacity(46 + data.len());
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_size).to_le_bytes());
+    out.extend_from_slice(&(38 + data_size).to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&18u32.to_le_bytes()); // WAVEFORMATEX (incl. cbSize)
     out.extend_from_slice(&1u16.to_le_bytes()); // WAVE_FORMAT_PCM
     out.extend_from_slice(&fmt.channels.to_le_bytes());
     out.extend_from_slice(&fmt.sample_rate.to_le_bytes());
     out.extend_from_slice(&avg.to_le_bytes());
     out.extend_from_slice(&(block_align as u16).to_le_bytes());
     out.extend_from_slice(&fmt.bits.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // cbSize
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_size.to_le_bytes());
     out.extend_from_slice(data);
