@@ -134,6 +134,79 @@ short files. This tool produces **unprotected (DRM-free)** files, handles the
 codec's bitrate↔sample-rate format matrix gracefully, and writes correct UTF-16
 tags.
 
+## Caveats & technical notes
+
+### WMA vs. xWMA vs. XMA — they are not the same thing
+
+| Format | Container | Codec | Typical use | This tool |
+|---|---|---|---|---|
+| **`.wma`** | ASF | WMA Std/Pro/Lossless/Voice | Windows desktop / media players / general audio | ✅ encode + decode |
+| **`.xwma`** | RIFF | WMA2 only | **XAudio2** game audio (Windows, Xbox One/Series, Xbox 360) | ✅ encode + decode |
+| **`.xma`** | RIFF | **XMA** (a *different* codec) | **Xbox 360 only** (decoded by dedicated 360 hardware) | ❌ not supported |
+
+The common trap: **`.xma` is not WMA.** XMA is a separate, Xbox-360-specific codec (a
+relative of WMA Pro) that has nothing to do with `wmvcore` or the WMA encoder. It can
+only be produced with `xma2encode` from the **Xbox 360 XDK** (a restricted SDK); there
+is no public Windows API/DLL that encodes XMA, so it is out of scope here. `.wma` is for
+general Windows audio; `.xwma` is for XAudio2 game audio.
+
+### ASF "Play Duration" rounding (foobar2000 length warning)
+
+A player such as foobar2000 may warn that an encoded `.wma`'s reported length is
+slightly shorter than the decoded length (e.g. `5:26.008000` vs `5:26.008163`). **The
+audio is complete** — this is a metadata rounding artifact, not missing samples.
+
+ASF stores durations as integers in **100-nanosecond units**, and WMA decodes in fixed
+~2048-sample frames, so the true length rarely lands on an exact tick. When `wmvcore`
+writes the ASF header it **rounds the Play Duration down**, losing the sub-tick
+remainder (here ~163 µs, about 7 samples at 44.1 kHz — inaudible). This is `wmvcore`'s
+behavior, not the front-end's: the original `wmaencode.exe` (and Windows Media Player)
+produce the same warning, because we all hand PCM to the same `IWMWriter` muxer, which
+computes and writes that field. We don't get to override it through the high-level API.
+
+Note: do **not** try to "fix" this by padding the file with silence — WMA can only add
+whole ~46 ms frames (vastly larger than the 0.163 ms discrepancy), and any appended
+silence becomes *real audio* that defeats WMA's gapless trim metadata, manufacturing an
+audible gap. The only safe fix would be to post-process the header's duration field
+(left undone here as a cosmetic, risky change).
+
+### xWMA → WAV decode: why an ASF is reconstructed
+
+The only WMA **decoder** available on a normal PC is the Windows Media runtime, reached
+through `IWMSyncReader` — which **only opens ASF**, not RIFF/XWMA. An `.xwma` is WMA2
+audio (decodable) in a RIFF wrapper (not openable). So to decode it we must get the
+WMA2 packets into a container the reader accepts.
+
+We can't feed raw packets to `IWMSyncReader` (no such entry point), and driving the WMA
+decoder DMO (`WMADMOD.DLL`) directly requires the WMA2 **codec private data** (samples-
+per-block, encode options, …) that the bare xWMA `fmt` chunk (`cbSize = 0`)
+deliberately omits. So instead we ask `IWMCodecInfo3` for the WMA2 stream config
+matching the xWMA's rate/channels/bitrate — **that config carries the missing codec
+private data** — and write the (already-compressed) packets into a fresh ASF with
+`IWMWriterAdvanced::WriteStreamSample`. That ASF is then decoded by the normal
+`.wma → WAV` path. The reconstruction is the mechanism that supplies the codec metadata
+the container left out, and it reuses a single decoder instead of a second
+implementation.
+
+### xWMA decode is reference-accurate, not bit-exact
+
+Because the reconstructed-ASF decode routes packets through `IWMSyncReader` rather than
+xWMA's native decoder, the decoded PCM is **~99.9 % byte-identical** to Microsoft's
+`xwmaencode` (in testing, 162 of 182,318 bytes differed; ±1-LSB, ~−90 dB).
+
+The differences sit **at packet boundaries** because WMA is a *lapped-transform* codec:
+consecutive frames overlap and cross-fade (overlap-add / inverse MDCT), so edge samples
+are reconstructed from two packets at once. Two things make the boundary samples round
+differently between the two decode paths: (1) **decoder priming/preroll** — our
+reconstructed stream's warm-up isn't bit-identical to the native xWMA decoder's; and
+(2) **floating-point rounding order** in the inverse transform, which tips the
+final quantize-to-int by ±1 on occasional edge samples. Long identical interiors,
+tiny ±1 differences at the seams — the expected fingerprint. Lossy decoders are only
+required to be correct within tolerance, not bit-exact across implementations (the same
+is true of decoding one MP3 with two decoders). It is inaudible and irrelevant to
+playback; it would only matter for byte-exact reproducibility (e.g. hashing decoded
+output), which would require driving `WMADMOD.DLL` directly instead.
+
 ## License
 
 MIT. Original work © 2011 lvqcl; Rust port retains the same license — see
