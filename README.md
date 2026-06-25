@@ -41,7 +41,8 @@ cargo build --release
 # -> target/release/WMAEncodeRS.exe
 ```
 
-A prebuilt x86-64 binary is committed at [`dist/WMAEncodeRS.exe`](dist/).
+Prebuilt x86-64 binaries are published on the
+[**Releases**](https://github.com/MSIVST/WMAEncodeRS/releases) page.
 
 ## Usage
 
