@@ -49,6 +49,7 @@ enum Src {
     File(File),
     Stdin(io::Stdin),
     Replay(BufReader<File>),
+    Memory(io::Cursor<Vec<u8>>),
 }
 
 impl Src {
@@ -60,6 +61,7 @@ impl Src {
                 Src::File(f) => f.read(&mut buf[filled..])?,
                 Src::Stdin(s) => s.read(&mut buf[filled..])?,
                 Src::Replay(r) => r.read(&mut buf[filled..])?,
+                Src::Memory(c) => c.read(&mut buf[filled..])?,
             };
             if n == 0 {
                 break;
@@ -106,8 +108,17 @@ impl WavReader {
 
     /// Open and parse a WAV file (mirrors WavReader::open).
     pub fn open(name: &str, ignore_len: bool, buffer_stdin: bool) -> Result<Self> {
-        let (mut src, is_stdin) = Self::open_source(name)?;
+        let (src, is_stdin) = Self::open_source(name)?;
+        Self::parse_from(src, is_stdin, ignore_len, buffer_stdin)
+    }
 
+    /// Parse a WAV header from an in-memory byte slice (used by tests/fuzzing).
+    /// Exercises the exact same header parser as `open`.
+    pub fn open_bytes(bytes: &[u8], ignore_len: bool) -> Result<Self> {
+        Self::parse_from(Src::Memory(io::Cursor::new(bytes.to_vec())), false, ignore_len, false)
+    }
+
+    fn parse_from(mut src: Src, is_stdin: bool, ignore_len: bool, buffer_stdin: bool) -> Result<Self> {
         let mut hdr = [0u8; 12];
         src.read_exact_buf(&mut hdr).map_err(|_| err_open("Input file is truncated"))?;
         if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
@@ -129,6 +140,11 @@ impl WavReader {
                 if chunk_len < 16 {
                     return Err(err_open("Unrecognised format chunk in WAV header"));
                 }
+                // A real fmt chunk is <= 40 bytes (WAVEFORMATEXTENSIBLE); refuse
+                // absurd sizes so a malformed header can't force a huge alloc.
+                if chunk_len > 1024 {
+                    return Err(err_open("Format chunk too large"));
+                }
                 let mut buf = vec![0u8; chunk_len];
                 src.read_exact_buf(&mut buf)
                     .map_err(|_| err_open("Unexpected EOF in reading WAV header"))?;
@@ -143,12 +159,20 @@ impl WavReader {
                 format.avg_bytes_per_sec = u32le(&buf[8..12]);
                 format.block_align = u16le(&buf[12..14]) as u32;
                 format.bits_per_sample = u16le(&buf[14..16]) as u32;
-                sample_size = (format.n_channels * ((format.bits_per_sample + 7) / 8)) as usize;
+
+                // Reject degenerate headers up front: a zero channel count would
+                // divide by zero below, and the WMA encoder needs >= 1 channel.
+                if format.n_channels == 0 {
+                    return Err(err_open("WAV file has zero channels"));
+                }
+                sample_size = (format.n_channels as u64 * ((format.bits_per_sample as u64 + 7) / 8)) as usize;
 
                 match format.format_tag {
                     WAVE_FORMAT_PCM => {
                         format.valid_bits_per_sample = format.bits_per_sample;
-                        if format.block_align * 8 != format.n_channels * format.bits_per_sample {
+                        if format.block_align as u64 * 8
+                            != format.n_channels as u64 * format.bits_per_sample as u64
+                        {
                             // e.g. Adobe Audition pads 20-bit samples in 24-bit containers.
                             format.bits_per_sample =
                                 format.block_align * 8 / format.n_channels;
@@ -357,6 +381,69 @@ impl Drop for WavReader {
         self.src = Src::Stdin(io::stdin());
         if let Some(p) = self.temp_path.take() {
             let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a minimal WAV: RIFF/WAVE + a fmt chunk (declared length
+    /// `fmt_decl`, body `fmt_body`) + an empty data chunk.
+    fn wav(fmt_decl: u32, fmt_body: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&0u32.to_le_bytes()); // riff size (unchecked)
+        v.extend_from_slice(b"WAVE");
+        v.extend_from_slice(b"fmt ");
+        v.extend_from_slice(&fmt_decl.to_le_bytes());
+        v.extend_from_slice(fmt_body);
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v
+    }
+
+    // 16-byte PCM fmt body: tag, channels, rate, avgbytes, blockalign, bits.
+    fn pcm_fmt(channels: u16, bits: u16) -> Vec<u8> {
+        let ba = channels * (bits / 8);
+        let rate = 44100u32;
+        let mut b = Vec::new();
+        b.extend_from_slice(&1u16.to_le_bytes()); // WAVE_FORMAT_PCM
+        b.extend_from_slice(&channels.to_le_bytes());
+        b.extend_from_slice(&rate.to_le_bytes());
+        b.extend_from_slice(&(rate * ba as u32).to_le_bytes());
+        b.extend_from_slice(&ba.to_le_bytes());
+        b.extend_from_slice(&bits.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn valid_pcm_parses() {
+        let r = WavReader::open_bytes(&wav(16, &pcm_fmt(2, 16)), false).unwrap();
+        assert_eq!(r.format.n_channels, 2);
+        assert_eq!(r.format.sample_rate, 44100);
+        assert_eq!(r.format.bits_per_sample, 16);
+    }
+
+    #[test]
+    fn zero_channels_errors_not_panics() {
+        // Regression (fuzz-found): n_channels == 0 used to divide by zero.
+        let err = WavReader::open_bytes(&wav(16, &pcm_fmt(0, 16)), false);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn huge_fmt_chunk_errors_not_ooms() {
+        // Regression (fuzz-found): a giant declared fmt size forced a huge alloc.
+        let err = WavReader::open_bytes(&wav(0x1000_0000, &pcm_fmt(2, 16)), false);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn truncated_and_garbage_dont_panic() {
+        for bytes in [&b""[..], b"RIFF", b"RIFFxxxxWAVE", b"not a wav at all"] {
+            let _ = WavReader::open_bytes(bytes, false); // must not panic
         }
     }
 }

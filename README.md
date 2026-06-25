@@ -277,6 +277,15 @@ wma
 
 2. **Tags:** leave foobar's converter tagging on as usual — but note WMAEncodeRS can also write tags itself if you pass e.g. `--title "%title%" --artist "%artist%"`. You generally don't need to; foobar tags the output WMA after encoding. If you *do* pass them, foobar substitutes the `%field%` values.
 
+## Testing & fuzzing
+
+`cargo test` runs unit/regression tests. The untrusted-input parsers (WAV header,
+xWMA, CLI) are fuzzed with `cargo-fuzz` (libFuzzer) — see [`fuzz/`](fuzz/). Fuzzing
+found and fixed two robustness bugs in the WAV header parser (a divide-by-zero on a
+zero-channel `fmt` chunk, and a multi-GB allocation from an absurd `fmt` size), both
+now guarded by regression tests. Parsers are `unsafe`-free, so these are
+clean error-returns rather than memory-safety issues.
+
 ## License
 
 MIT. Original work © 2011 lvqcl; Rust port retains the same license — see

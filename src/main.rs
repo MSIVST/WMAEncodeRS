@@ -5,23 +5,16 @@
 // rest of the crate is unsafe-free and the compiler enforces it here:
 #![deny(unsafe_code)]
 
-mod decode;
-mod encoder;
-mod params;
-mod util;
-mod wav;
-mod xwma;
-mod xwma_decode;
-
 use std::io::Write as _;
 
-use encoder::{WmaCodec, WmaEncoder, Wformat};
-use params::{Codec, Mode, Params};
-use util::{
+use wmaencoders::{decode, encoder, xwma, xwma_decode};
+use wmaencoders::encoder::{WmaCodec, WmaEncoder, Wformat};
+use wmaencoders::params::{Codec, Mode, Params};
+use wmaencoders::util::{
     AppError, Progress, Result, ERROR_CANNOT_OPEN_OUTFILE, ERROR_INCORRECT_ARGS,
     ERROR_INSUFFICIENT_ARGS, SUCCESS,
 };
-use wav::{WavReader, STDIN_NAME};
+use wmaencoders::wav::{WavReader, STDIN_NAME};
 
 /// Write to stdout, silently tolerating a closed pipe (e.g. `... | head`).
 fn emit(s: &str) {

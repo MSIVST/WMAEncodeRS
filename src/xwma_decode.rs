@@ -28,7 +28,7 @@ fn u32le(b: &[u8]) -> u32 {
     u32::from_le_bytes([b[0], b[1], b[2], b[3]])
 }
 
-struct XwmaFile {
+pub struct XwmaFile {
     channels: u16,
     sample_rate: u32,
     avg_bytes_per_sec: u32,
@@ -37,7 +37,8 @@ struct XwmaFile {
     data: Vec<u8>,
 }
 
-fn parse_xwma(bytes: &[u8]) -> Result<XwmaFile> {
+/// Parse a RIFF/XWMA byte slice into its fields (pure; fuzz/test entry point).
+pub fn parse_xwma(bytes: &[u8]) -> Result<XwmaFile> {
     let bad = || AppError::new("Not a valid xWMA (RIFF/XWMA) file", ERROR_CANNOT_OPEN_INFILE);
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"XWMA" {
         return Err(bad());
