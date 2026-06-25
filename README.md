@@ -74,8 +74,8 @@ WMAEncodeRS music.wma music.wav
 WMAEncodeRS sfx.xwma  sfx.wav
 ```
 
-`.wma` decodes directly via the Windows Media reader; `.xwma` is decoded by
-reconstructing an ASF from its packets, then decoding that — output is ~99.9%
+`.wma` decodes directly via the Windows Media reader.
+`.xwma` is decoded by reconstructing an ASF from its packets, then decoding that — output is ~99.9%
 identical to Microsoft's `xwmaencode` decoder (sub-LSB boundary differences).
 Also, decoded length may exceed the original — WMA adds encoder-delay padding.
 See more in **Caveats** below.
