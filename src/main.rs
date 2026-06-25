@@ -22,7 +22,7 @@ fn emit(s: &str) {
 }
 
 const PROGRAM: &str = "WMAEncodeRS";
-const VERSION: &str = "0.4.0";
+const VERSION: &str = "0.5.0";
 
 fn main() -> std::process::ExitCode {
     let code = real_main();
