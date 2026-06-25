@@ -77,7 +77,8 @@ WMAEncodeRS sfx.xwma  sfx.wav
 `.wma` decodes directly via the Windows Media reader; `.xwma` is decoded by
 reconstructing an ASF from its packets, then decoding that — output is ~99.9%
 identical to Microsoft's `xwmaencode` decoder (sub-LSB boundary differences).
-(Decoded length may exceed the original — WMA adds encoder-delay padding.)
+Also, decoded length may exceed the original — WMA adds encoder-delay padding.
+See more in **Caveats** below.
 
 ### xWMA (XAudio2) output
 
@@ -127,10 +128,15 @@ Tagging: --title --tracknumber --artist --album --year --genre
 
 Encoding goes through the Microsoft encoder, so output behaves exactly like
 Windows-produced WMA. A few inherent codec/container traits are *by design* and not
-controllable by any front-end: CBR leaky-bucket bandwidth limiting (use VBR/2-pass
-to avoid it), WMA Pro being undecodable on very old players (Standard is the
-default), fixed-size ASF packet padding, and ASF's fixed header overhead on very
-short files. This tool produces **unprotected (DRM-free)** files, handles the
+controllable by any front-end:
+1. CBR leaky-bucket bandwidth limiting (use VBR/2-pass
+to avoid it)
+1. WMA Pro being undecodable on very old players (Standard is the
+default).
+1. Fixed-size ASF packet padding, and ASF's fixed header overhead on very
+short files.
+
+This tool produces **unprotected (DRM-free)** files, handles the
 codec's bitrate↔sample-rate format matrix gracefully, and writes correct UTF-16
 tags.
 
@@ -170,7 +176,7 @@ silence becomes *real audio* that defeats WMA's gapless trim metadata, manufactu
 audible gap. The only safe fix would be to post-process the header's duration field
 (left undone here as a cosmetic, risky change).
 
-### xWMA → WAV decode: why an ASF is reconstructed
+### xWMA → WAV decode: Why an ASF is reconstructed
 
 The only WMA **decoder** available on a normal PC is the Windows Media runtime, reached
 through `IWMSyncReader` — which **only opens ASF**, not RIFF/XWMA. An `.xwma` is WMA2
@@ -206,6 +212,70 @@ required to be correct within tolerance, not bit-exact across implementations (t
 is true of decoding one MP3 with two decoders). It is inaudible and irrelevant to
 playback; it would only matter for byte-exact reproducibility (e.g. hashing decoded
 output), which would require driving `WMADMOD.DLL` directly instead.
+
+---
+
+## Settings for adding **WMAEncodeRS** as a custom external encoder in foobar2000's Converter.
+
+### foobar2000 → Converter → Encoder presets → Add New
+
+**Encoder** (full path to the binary):
+\path\to\your\WMAEncodeRS.exe
+
+**Extension** — what the output file gets:
+wma
+(use `xwma` if you're targeting XAudio2 instead — see the variants below)
+
+**Parameters** — foobar pipes WAV to stdin (`-`) and substitutes the output path for `%d`:
+- %d -s -b 192
+
+**Format is** → **lossy** (WMA Standard/Pro are lossy). Choose **lossless** only for the WMA-lossless preset below.
+
+**Highest BPS mode supported** → `16` (WMA Standard/xWMA decode/encode at 16-bit).
+
+## What each token means
+
+| Token | Meaning |
+|---|---|
+| `-` | read WAV from **stdin** (foobar pipes it in) |
+| `%d` | foobar replaces this with the **output file path** |
+| `-s` | silent (suppress progress on stderr) |
+| `-b 192` | bitrate 192 kbps (or `-q 75` for VBR, etc.) |
+
+> Order matters only in that the **input (`-`) comes before the output (`%d`)** — they're positional, exactly like `WMAEncodeRS <input> [output]`.
+
+## Ready-made presets
+
+| Goal | Extension | Parameters | Format is |
+|---|---|---|---|
+| **WMA Standard CBR 192k** | `wma` | `- %d -s -b 192` | lossy |
+| **WMA Standard VBR q75** | `wma` | `- %d -s -q 75` | lossy |
+| **WMA Professional 192k** | `wma` | `- %d -s -c pro -b 192` | lossy |
+| **WMA Lossless** | `wma` | `- %d -s -c lossless` | **lossless** |
+| **WMA Voice 20k (mono)** | `wma` | `- %d -s -c voice -b 20` | lossy |
+| **xWMA 48k (XAudio2)** | `xwma` | `- %d -s -b 48 --xwma` | lossy |
+| **xWMA 192k (XAudio2)** | `xwma` | `- %d -s -b 192 --xwma` | lossy |
+
+## Ready-made preset — WMA 2-pass VBR (ABR)
+
+| Goal | Parameters |
+|---|---|
+| **WMA Std 2-pass ABR 128k** | `- %d -s -m vbr2pass -b 128 --bufferstdin` |
+| **WMA Std 2-pass ABR 192k** | `- %d -s -m vbr2pass -b 192 --bufferstdin` |
+| **WMA Pro 2-pass ABR 192k** | `- %d -s -m vbr2pass -b 192 -c pro --bufferstdin` |
+| **CBR 2-pass 192k** (alt) | `- %d -s -m cbr2pass -b 192 --bufferstdin` |
+
+> If you'd rather not buffer the whole track in RAM, drop `--bufferstdin` — WMAEncodeRS will use a temp file for the second pass instead. RAM buffering is faster; temp-file is lighter on memory.
+
+**Note:** there is no *quality-based* 2-pass in WMA — 2-pass modes are always bitrate-targeted. If you want quality-based, that's 1-pass `vbr` with `-q` (e.g. `- %d -s -q 90`).
+
+(For xWMA the `--xwma` flag is optional since the `xwma` extension auto-selects it, but it's harmless to include.)
+
+## Two important notes
+
+1. **Don't pipe the output (`-` as output)** in foobar. Use `%d` so foobar gives a real file path — WMA/ASF can't be written to a non-seekable pipe (the muxer must seek back to patch the header). `%d` is the correct, file-based path and works fine.
+
+2. **Tags:** leave foobar's converter tagging on as usual — but note WMAEncodeRS can also write tags itself if you pass e.g. `--title "%title%" --artist "%artist%"`. You generally don't need to; foobar tags the output WMA after encoding. If you *do* pass them, foobar substitutes the `%field%` values.
 
 ## License
 
