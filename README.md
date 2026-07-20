@@ -159,6 +159,60 @@ This tool produces **unprotected (DRM-free)** files, handles the
 codec's bitrate↔sample-rate format matrix gracefully, and writes correct UTF-16
 tags.
 
+### Low-delay WMA: what it is — and what it is not
+
+A low-delay WMA profile uses a smaller stream buffer window than the equivalent
+normal profile. It is intended for streamed audio that must switch quickly,
+such as live broadcasts or a service that lets the listener change channels.
+The benefit is reduced stream-switching latency and live-broadcast delay.
+
+Low delay **does not** make offline encoding faster, reduce Windows audio-device
+latency, or make the codec lossless. It is unrelated to `--nice`, `--silent`,
+and `--ignorelength`. A two-pass file can use a low-delay output profile, but it
+still requires two encoding passes; "low delay" describes the resulting stream's
+buffering behavior, not the time needed to encode it.
+
+Microsoft exposes low-delay WMA Standard and Professional formats only in CBR
+mode, for either one or two passes. They are separate installed profiles whose
+descriptions contain `Low Delay`. Their bitrate is one kilobit below the
+equivalent normal profile: for example, **191 kbps selects the low-delay
+counterpart of the normal 192 kbps profile**. Therefore, `-b 192` selects the
+normal profile, while `-b 191` selects low delay when that format is available.
+
+| Goal | Command |
+|---|---|
+| Standard, one-pass low delay | `WMAEncodeRS.exe input.wav output.wma -c std -m cbr -b 191 -v` |
+| Professional, one-pass low delay | `WMAEncodeRS.exe input.wav output.wma -c pro -m cbr -b 191 -v` |
+| Standard, two-pass low delay | `WMAEncodeRS.exe input.wav output.wma -c std -m cbr2pass -b 191 -v` |
+| Professional, two-pass low delay | `WMAEncodeRS.exe input.wav output.wma -c pro -m cbr2pass -b 191 -v` |
+
+Available bitrates depend on the Windows Media runtime and the requested sample
+rate, channel count, and bit depth. List the formats installed on the current
+computer and look for `Low Delay` under the desired codec and CBR pass mode:
+
+```bat
+WMAEncodeRS.exe --print-formats
+```
+
+Use the exact odd bitrate shown by that profile. If 191 kbps is not listed for
+the input format, choose another listed low-delay bitrate or adjust the output
+format. Quality VBR and two-pass VBR cannot be low delay, so do not combine
+`-q`, `-m vbr`, or `-m vbr2pass` with these profiles.
+
+For foobar2000, use piped input for one pass and a seekable `%s` input for two
+passes:
+
+| Goal | foobar2000 parameters |
+|---|---|
+| Standard, one-pass low delay | `- %d -s -c std -m cbr -b 191` |
+| Professional, one-pass low delay | `- %d -s -c pro -m cbr -b 191` |
+| Standard, two-pass low delay | `%s %d -s -c std -m cbr2pass -b 191` |
+| Professional, two-pass low delay | `%s %d -s -c pro -m cbr2pass -b 191` |
+
+See Microsoft's documentation for
+[Low-Delay Audio](https://learn.microsoft.com/en-us/windows/win32/wmformat/low-delay-audio)
+and [Getting Low-Delay Audio Formats](https://learn.microsoft.com/en-us/windows/win32/wmformat/configuring-audio-streams#getting-low-delay-audio-formats).
+
 ### WMA Lossless profiles
 
 WMA Lossless supports high-resolution and discrete multichannel audio, but the
