@@ -135,3 +135,9 @@ impl Progress {
         eprintln!("\r{}... done!    ", self.message);
     }
 }
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self::new()
+    }
+}

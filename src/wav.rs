@@ -165,7 +165,9 @@ impl WavReader {
                 if format.n_channels == 0 {
                     return Err(err_open("WAV file has zero channels"));
                 }
-                sample_size = (format.n_channels as u64 * ((format.bits_per_sample as u64 + 7) / 8)) as usize;
+                sample_size =
+                    (format.n_channels as u64 * (format.bits_per_sample as u64).div_ceil(8))
+                        as usize;
 
                 match format.format_tag {
                     WAVE_FORMAT_PCM => {
@@ -262,7 +264,7 @@ impl WavReader {
         buffer_stdin: bool,
     ) -> Result<Self> {
         let (src, is_stdin) = Self::open_source(name)?;
-        let bits = ((bits_per_sample + 7) / 8) * 8;
+        let bits = bits_per_sample.div_ceil(8) * 8;
         let mut format = WavFormat::default();
         format.format_tag = WAVE_FORMAT_PCM;
         format.n_channels = n_channels;

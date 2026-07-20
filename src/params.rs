@@ -245,7 +245,7 @@ impl Params {
 
     fn set_codec(&mut self, v: &str) -> Result<()> {
         self.codec = match v {
-            "voice" => Codec::Voice,
+            "voice" | "vox" => Codec::Voice,
             "std" | "standard" => Codec::Standard,
             "pro" | "professional" => Codec::Professional,
             "lsl" | "lossless" => Codec::Lossless,
@@ -263,5 +263,43 @@ impl Params {
             _ => return Err(AppError::new("Invalid mode", ERROR_INCORRECT_ARGS)),
         };
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vox_is_a_voice_codec_alias() {
+        let argv = vec![
+            "WMAEncodeRS".to_string(),
+            "input.wav".to_string(),
+            "-c".to_string(),
+            "vox".to_string(),
+        ];
+
+        let params = Params::parse(&argv).expect("vox should be accepted");
+        assert!(params.codec == Codec::Voice);
+    }
+
+    #[test]
+    fn options_may_surround_input_and_output() {
+        let argv = vec![
+            "WMAEncodeRS".to_string(),
+            "-i".to_string(),
+            "input.wav".to_string(),
+            "-c".to_string(),
+            "std".to_string(),
+            "output.wma".to_string(),
+            "--nice".to_string(),
+        ];
+
+        let params = Params::parse(&argv).expect("interspersed options should parse");
+        assert_eq!(params.source_name.as_deref(), Some("input.wav"));
+        assert_eq!(params.dest_name.as_deref(), Some("output.wma"));
+        assert!(params.codec == Codec::Standard);
+        assert!(params.ignorelength);
+        assert!(params.priority);
     }
 }

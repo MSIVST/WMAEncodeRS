@@ -30,6 +30,14 @@ output**.
   panic or mojibake; the console output code page is set to UTF-8 at startup.
 - **Bidirectional.** Encodes WAV→WMA/xWMA and decodes WMA→WAV and xWMA→WAV.
 
+### v0.5.1 CLI corrections
+
+- Adds `vox` as a shorthand for the Voice codec.
+- Rejects unsupported VBR qualities and option combinations instead of ending
+  with the generic `Requested encoder not found` error or silently ignoring `-q`.
+- Clarifies quality VBR, Lossless profile availability, and reliable foobar2000
+  two-pass presets.
+
 ## Build
 
 Requires the Rust toolchain (`x86_64-pc-windows-msvc`) and a normal Windows install
@@ -104,16 +112,20 @@ cat song.wav | WMAEncodeRS -s - -  > out.wma     # WAV in, WMA out via stdout
 ### Options
 
 ```
---quality <n>, -q <n>   VBR quality (10,25,50,75,90,98)
---bitrate <n>, -b <n>   bitrate in kbps (default 128; xWMA default 48)
---codec, -c             standard|std (default), professional|pro, lossless|lsl, voice
---mode,  -m             cbr (default), cbr2pass, vbr, vbr2pass
+--quality <n>, -q <n>   one-pass VBR quality (10,25,50,75,90,98)
+--bitrate <n>, -b <n>   bitrate for CBR/two-pass (default 128; xWMA default 48)
+--codec <name>, -c <name>
+                        standard|std (default), professional|pro,
+                        lossless|lsl, voice|vox
+--mode <name>, -m <name>
+                        cbr (Standard/Pro default without -q), cbr2pass,
+                        vbr, vbr2pass
 --xwma                  emit xWMA (RIFF/XWMA for XAudio2); also auto-on for .xwma
 --out-samplerate n      target sample rate
 --out-channels n        target channel count
 --out-bitdepth n        target bit depth
 --ignorelength, -i      ignore the length in the WAV header
---bufferstdin           buffer stdin for two-pass
+--bufferstdin           compatibility no-op; two-pass stdin uses a temp file
 --raw                   headerless raw PCM input
 --raw-samplerate / --raw-channels / --raw-bitdepth
 --priority, --nice      run at idle priority
@@ -124,6 +136,12 @@ cat song.wav | WMAEncodeRS -s - -  > out.wma     # WAV in, WMA out via stdout
 Tagging: --title --tracknumber --artist --album --year --genre
          --composer --albumartist --discnumber --comment  --tag name=value
 ```
+
+`-q` implies one-pass `vbr` when `--mode` is omitted. Quality `100` does not
+select WMA Lossless; use `--codec lossless` without `--quality`. Both two-pass
+modes are bitrate-based and use `-b`. In quality-based VBR, the resulting
+bitrate varies with the audio; the 128 kbps default applies only to
+bitrate-based modes.
 
 ## Notes on WMA behavior
 
@@ -140,6 +158,18 @@ short files.
 This tool produces **unprotected (DRM-free)** files, handles the
 codec's bitrate↔sample-rate format matrix gracefully, and writes correct UTF-16
 tags.
+
+### WMA Lossless profiles
+
+WMA Lossless supports high-resolution and discrete multichannel audio, but the
+Windows runtime exposes specific profiles rather than every channel/rate/depth
+combination. A typical current runtime offers stereo and 5.1 profiles up to
+24-bit/96 kHz, but no 4-channel Lossless profile. Use `--print-formats` to see
+the exact profiles installed on the current system.
+
+`--out-channels 2` can make a 4-channel input encodable by downmixing it to
+stereo. The stereo result is then compressed losslessly, but the downmix does
+not preserve the original discrete channel layout.
 
 ## Caveats & technical notes
 
@@ -227,8 +257,12 @@ output), which would require driving `WMADMOD.DLL` directly instead.
 wma
 (use `xwma` if you're targeting XAudio2 instead — see the variants below)
 
-**Parameters** — foobar pipes WAV to stdin (`-`) and substitutes the output path for `%d`:
+**Parameters** — without `%s`, foobar pipes WAV to stdin (`-`) and substitutes
+the output path for `%d`:
 - %d -s -b 192
+
+For two-pass encoding, use `%s` instead. Foobar then creates a seekable
+temporary WAV, which WMAEncodeRS can read once per pass.
 
 **Format is** → **lossy** (WMA Standard/Pro are lossy). Choose **lossless** only for the WMA-lossless preset below.
 
@@ -239,11 +273,14 @@ wma
 | Token | Meaning |
 |---|---|
 | `-` | read WAV from **stdin** (foobar pipes it in) |
+| `%s` | foobar creates a temporary input WAV and substitutes its filename |
 | `%d` | foobar replaces this with the **output file path** |
 | `-s` | silent (suppress progress on stderr) |
 | `-b 192` | bitrate 192 kbps (or `-q 75` for VBR, etc.) |
 
-> Order matters only in that the **input (`-`) comes before the output (`%d`)** — they're positional, exactly like `WMAEncodeRS <input> [output]`.
+> WMAEncodeRS accepts options before, between, or after the positional paths.
+> The first positional argument is input and the second is output, so `%s %d`
+> is the clearest file-mode form.
 
 ## Ready-made presets
 
@@ -261,12 +298,16 @@ wma
 
 | Goal | Parameters |
 |---|---|
-| **WMA Std 2-pass ABR 128k** | `- %d -s -m vbr2pass -b 128 --bufferstdin` |
-| **WMA Std 2-pass ABR 192k** | `- %d -s -m vbr2pass -b 192 --bufferstdin` |
-| **WMA Pro 2-pass ABR 192k** | `- %d -s -m vbr2pass -b 192 -c pro --bufferstdin` |
-| **CBR 2-pass 192k** (alt) | `- %d -s -m cbr2pass -b 192 --bufferstdin` |
+| **WMA Std 2-pass ABR 128k** | `%s %d -s -c std -m vbr2pass -b 128` |
+| **WMA Std 2-pass ABR 192k** | `%s %d -s -c std -m vbr2pass -b 192` |
+| **WMA Pro 2-pass ABR 192k** | `%s %d -s -c pro -m vbr2pass -b 192` |
+| **CBR 2-pass 192k** (alt) | `%s %d -s -c std -m cbr2pass -b 192` |
 
-> If you'd rather not buffer the whole track in RAM, drop `--bufferstdin` — WMAEncodeRS will use a temp file for the second pass instead. RAM buffering is faster; temp-file is lighter on memory.
+> `%s` makes foobar create the temporary input WAV. Neither `-i` nor
+> `--bufferstdin` is needed. `--bufferstdin` is accepted for command-line
+> compatibility but is currently a no-op. If literal `-` stdin is used for a
+> Standard/Pro two-pass encode, WMAEncodeRS automatically caches the first-pass
+> PCM in a temporary disk file and replays it for the second pass.
 
 **Note:** there is no *quality-based* 2-pass in WMA — 2-pass modes are always bitrate-targeted. If you want quality-based, that's 1-pass `vbr` with `-q` (e.g. `- %d -s -q 90`).
 

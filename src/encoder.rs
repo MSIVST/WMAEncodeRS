@@ -88,7 +88,7 @@ where
 {
     let mut size: u32 = 0;
     getf(std::ptr::null_mut(), &mut size)?;
-    let words = ((size as usize) + 7) / 8;
+    let words = (size as usize).div_ceil(8);
     let mut buf = vec![0u64; words.max(1)];
     let p = buf.as_mut_ptr() as *mut WM_MEDIA_TYPE;
     let mut size2 = size;
@@ -194,7 +194,7 @@ impl WmaEncoder {
                 (*wave).nSamplesPerSec = wav.sample_rate;
                 (*wave).wBitsPerSample = wav.bits_per_sample as u16;
                 (*wave).nChannels = target_channels as u16;
-                (*wave).nBlockAlign = (((*wave).wBitsPerSample / 8) * (*wave).nChannels) as u16;
+                (*wave).nBlockAlign = ((*wave).wBitsPerSample / 8) * (*wave).nChannels;
                 (*wave).nAvgBytesPerSec = (*wave).nBlockAlign as u32 * (*wave).nSamplesPerSec;
                 chg = true;
             }
@@ -443,6 +443,7 @@ unsafe fn get_codec_format_desc(ci: &IWMCodecInfo3, cidx: u32, fidx: u32) -> Res
 }
 
 /// Find the codec/format indices matching the request (mirrors getCodecFormat).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn get_codec_format(
     ci: &IWMCodecInfo3,
     codec: WmaCodec,

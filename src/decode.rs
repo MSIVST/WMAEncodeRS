@@ -47,7 +47,7 @@ pub fn wma_to_wav(input: &str, output: &str, verbose: bool) -> Result<()> {
         let props: IWMOutputMediaProps = reader.GetOutputProps(0)?;
         let mut size: u32 = 0;
         props.GetMediaType(std::ptr::null_mut(), &mut size)?;
-        let mut storage = vec![0u64; ((size as usize) + 7) / 8];
+        let mut storage = vec![0u64; (size as usize).div_ceil(8)];
         let pmt = storage.as_mut_ptr() as *mut WM_MEDIA_TYPE;
         props.GetMediaType(pmt, &mut size)?;
         if (*pmt).cbFormat < std::mem::size_of::<WAVEFORMATEX>() as u32 {

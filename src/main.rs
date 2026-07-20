@@ -22,7 +22,8 @@ fn emit(s: &str) {
 }
 
 const PROGRAM: &str = "WMAEncodeRS";
-const VERSION: &str = "0.5.0";
+const VERSION: &str = "0.5.1";
+const VBR_QUALITIES: [i32; 6] = [10, 25, 50, 75, 90, 98];
 
 fn main() -> std::process::ExitCode {
     let code = real_main();
@@ -121,52 +122,7 @@ fn run() -> Result<i32> {
         }
     }
 
-    let codec = match par.codec {
-        Codec::Voice => WmaCodec::Voice,
-        Codec::Professional => WmaCodec::Professional,
-        Codec::Lossless => WmaCodec::Lossless,
-        Codec::Standard | Codec::Undef => WmaCodec::Standard,
-    };
-
-    // Default mode (mirrors enc_wma.cpp).
-    if par.mode == Mode::Undef {
-        par.mode = if codec == WmaCodec::Lossless {
-            Mode::Vbr
-        } else if codec == WmaCodec::Voice {
-            Mode::Cbr
-        } else if par.quality < 0 {
-            Mode::Cbr
-        } else {
-            Mode::Vbr
-        };
-    }
-
-    let (is_vbr, num_passes) = match par.mode {
-        Mode::Cbr => (false, 1),
-        Mode::Cbr2pass => (false, 2),
-        Mode::Vbr => (true, 1),
-        Mode::Abr2pass => (true, 2),
-        Mode::Undef => (false, 1),
-    };
-
-    // Quality (VBR) or bitrate (other modes).
-    let qb = if par.mode == Mode::Vbr {
-        if codec == WmaCodec::Lossless {
-            100
-        } else if par.quality <= 0 {
-            eprintln!("Quality must be set for VBR mode");
-            return Ok(ERROR_INCORRECT_ARGS);
-        } else {
-            par.quality
-        }
-    } else {
-        let b = par.bitrate;
-        if b <= 0 {
-            128
-        } else {
-            b
-        }
-    };
+    let (codec, is_vbr, num_passes, qb) = resolve_encoding_options(&mut par)?;
 
     // Only standard/pro 2-pass over stdin needs input buffering.
     let need_buffer = !(codec == WmaCodec::Voice || codec == WmaCodec::Lossless)
@@ -203,17 +159,25 @@ fn run() -> Result<i32> {
 
     let mut encoder = WmaEncoder::new()?;
     if !encoder.open(codec, is_vbr, num_passes, qb, &wav, &mut wma)? {
-        eprintln!("Requested encoder not found");
+        eprintln!(
+            "No matching {} format for {} Hz, {} ch, {}-bit PCM",
+            codec_name(codec),
+            wma.sample_rate,
+            wma.n_channels,
+            wma.bits_per_sample
+        );
+        if codec == WmaCodec::Lossless && wma.n_channels == 4 {
+            eprintln!(
+                "The installed Windows Media runtime has no 4-channel Lossless profile; \
+                 try --out-channels 2 to downmix, or use --print-formats to inspect its profiles"
+            );
+        } else {
+            eprintln!("Use --print-formats to inspect the formats available on this system");
+        }
         return Ok(ERROR_INCORRECT_ARGS);
     }
 
     if par.verbose {
-        let codec_name = match codec {
-            WmaCodec::Voice => "WMA Voice",
-            WmaCodec::Standard => "WMA Standard",
-            WmaCodec::Professional => "WMA Professional",
-            WmaCodec::Lossless => "WMA Lossless",
-        };
         let rate = if is_vbr && par.mode == Mode::Vbr {
             format!("VBR quality {qb}")
         } else {
@@ -222,7 +186,8 @@ fn run() -> Result<i32> {
         let container = if xwma_out { "xWMA (RIFF)" } else { "WMA (ASF)" };
         eprintln!("input : {} Hz, {} ch, {}-bit PCM", wav.sample_rate, wav.n_channels, wav.bits_per_sample);
         eprintln!(
-            "output: {codec_name}, {rate}, {} pass(es), {container}",
+            "output: {}, {rate}, {} pass(es), {container}",
+            codec_name(codec),
             num_passes
         );
         eprintln!("  real: {} Hz, {} ch, {}-bit", wma.sample_rate, wma.n_channels, wma.bits_per_sample);
@@ -350,6 +315,122 @@ fn run() -> Result<i32> {
     Ok(SUCCESS)
 }
 
+fn resolve_encoding_options(par: &mut Params) -> Result<(WmaCodec, bool, i32, i32)> {
+    let codec = match par.codec {
+        Codec::Voice => WmaCodec::Voice,
+        Codec::Professional => WmaCodec::Professional,
+        Codec::Lossless => WmaCodec::Lossless,
+        Codec::Standard | Codec::Undef => WmaCodec::Standard,
+    };
+
+    if par.mode == Mode::Undef {
+        par.mode = if codec == WmaCodec::Lossless {
+            Mode::Vbr
+        } else if codec == WmaCodec::Voice || par.quality < 0 {
+            Mode::Cbr
+        } else {
+            Mode::Vbr
+        };
+    }
+
+    match codec {
+        WmaCodec::Lossless => {
+            if par.quality >= 0 {
+                return Err(AppError::new(
+                    "WMA Lossless uses its fixed lossless profile; omit --quality",
+                    ERROR_INCORRECT_ARGS,
+                ));
+            }
+            if par.bitrate >= 0 {
+                return Err(AppError::new(
+                    "WMA Lossless does not use --bitrate; omit it",
+                    ERROR_INCORRECT_ARGS,
+                ));
+            }
+            if par.mode != Mode::Vbr {
+                return Err(AppError::new(
+                    "WMA Lossless only supports one-pass VBR; use --mode vbr or omit --mode",
+                    ERROR_INCORRECT_ARGS,
+                ));
+            }
+        }
+        WmaCodec::Voice => {
+            if par.quality >= 0 {
+                return Err(AppError::new(
+                    "WMA Voice does not use --quality; use --bitrate",
+                    ERROR_INCORRECT_ARGS,
+                ));
+            }
+            if par.mode != Mode::Cbr {
+                return Err(AppError::new(
+                    "WMA Voice only supports CBR; use --mode cbr or omit --mode",
+                    ERROR_INCORRECT_ARGS,
+                ));
+            }
+        }
+        WmaCodec::Standard | WmaCodec::Professional => {
+            if par.mode == Mode::Vbr {
+                if par.quality == 100 {
+                    return Err(AppError::new(
+                        "Quality 100 does not select Lossless; use --codec lossless without --quality",
+                        ERROR_INCORRECT_ARGS,
+                    ));
+                }
+                if !VBR_QUALITIES.contains(&par.quality) {
+                    return Err(AppError::new(
+                        format!(
+                            "Unsupported VBR quality {}; choose 10, 25, 50, 75, 90, or 98",
+                            par.quality
+                        ),
+                        ERROR_INCORRECT_ARGS,
+                    ));
+                }
+                if par.bitrate >= 0 {
+                    return Err(AppError::new(
+                        "--bitrate is not used by one-pass VBR; use --quality only",
+                        ERROR_INCORRECT_ARGS,
+                    ));
+                }
+            } else if par.quality >= 0 {
+                return Err(AppError::new(
+                    "--quality applies only to --mode vbr; CBR and two-pass modes use --bitrate",
+                    ERROR_INCORRECT_ARGS,
+                ));
+            }
+        }
+    }
+
+    let (is_vbr, num_passes) = match par.mode {
+        Mode::Cbr => (false, 1),
+        Mode::Cbr2pass => (false, 2),
+        Mode::Vbr => (true, 1),
+        Mode::Abr2pass => (true, 2),
+        Mode::Undef => unreachable!("encoding mode was resolved above"),
+    };
+    let qb = if par.mode == Mode::Vbr {
+        if codec == WmaCodec::Lossless {
+            100
+        } else {
+            par.quality
+        }
+    } else if par.bitrate <= 0 {
+        128
+    } else {
+        par.bitrate
+    };
+
+    Ok((codec, is_vbr, num_passes, qb))
+}
+
+fn codec_name(codec: WmaCodec) -> &'static str {
+    match codec {
+        WmaCodec::Voice => "WMA Voice",
+        WmaCodec::Standard => "WMA Standard",
+        WmaCodec::Professional => "WMA Professional",
+        WmaCodec::Lossless => "WMA Lossless",
+    }
+}
+
 fn samplerate_khz(freq: i32) -> i32 {
     match freq {
         11 => 11025,
@@ -371,66 +452,77 @@ fn exe_basename(path: &str) -> String {
 fn print_usage(exe: &str) {
     let name = exe_basename(exe);
     emit(&format!(
-        "{exe} ver.{VERSION}: command-line interface to MS WMA encoder (uses Windows Media Format runtime)\n\
-\n\
-Usage:\n\
-\t{name} <input> [output] [options]\n\
-\t<input>: .WAV PCM file; \"-\" means stdin\n\
-\toutput: output file (stdout not allowed)\n\
-Options:\n\
-\t--quality <n>, -q <n>: set VBR quality; n = (10,25,50,75,90,98)\n\
-\t--bitrate <n>, -b <n>: set bitrate to <n> kbps\n\
-\n\
-type {name} --help for a complete list of options\n"
+        concat!(
+            "{exe} ver.{version}: command-line interface to MS WMA encoder ",
+            "(uses Windows Media Format runtime)\n\n",
+            "Usage:\n",
+            "  {name} <input> [output] [options]\n",
+            "  <input>: .WAV PCM file; \"-\" means stdin\n",
+            "  output: output file (stdout not allowed)\n",
+            "Options:\n",
+            "  -q, --quality <n>          One-pass VBR quality: 10, 25, 50, 75, 90, or 98\n",
+            "  -b, --bitrate <n>          Bitrate in kbps for CBR/two-pass modes\n\n",
+            "type {name} --help for a complete list of options\n",
+        ),
+        exe = exe,
+        version = VERSION,
+        name = name,
     ));
 }
 
 fn print_help(exe: &str) {
     let name = exe_basename(exe);
     emit(&format!(
-        "Usage:\n\
-\t{name} <input> [output] [options]\n\
-\t<input>:  .WAV/PCM to encode, or .wma to decode; \"-\" means stdin\n\
-\toutput:   output file; .xwma -> xWMA; .wav (from .wma input) -> decode;\n\
-\t          \"-\" -> stdout; omitted -> derived from input\n"
+        concat!(
+            "Usage:\n",
+            "  {name} <input> [output] [options]\n",
+            "  <input>:  .WAV/PCM to encode, .wma/.xwma to decode; \"-\" means stdin\n",
+            "  output:   output file; .xwma -> xWMA; .wav (from .wma/.xwma input) -> decode;\n",
+            "            \"-\" -> stdout; omitted -> derived from input\n",
+        ),
+        name = name,
     ));
-    emit(
-        "Options:\n\
-\t--quality <n>, -q <n>: set VBR quality; n = (10,25,50,75,90,98)\n\
-\t--bitrate <n>, -b <n>: set bitrate to <n> kbps (default = 128; xWMA = 48)\n\
-\t--codec, -c:           select codec\n\
-\t\tstandard,     std - WMA standard (default)\n\
-\t\tprofessional, pro - WMA professional\n\
-\t\tlossless,     lsl - WMA lossless\n\
-\t\tvoice             - WMA voice\n\
-\t--mode, -m:            select encoding mode\n\
-\t\tcbr      - CBR (default)\n\
-\t\tcbr2pass - CBR two-pass\n\
-\t\tvbr      - VBR (quality-based)\n\
-\t\tvbr2pass - VBR two-pass (bitrate-based)\n\
-\t--xwma:                emit xWMA (RIFF/XWMA for XAudio2); auto for .xwma\n\
-\t--out-samplerate n:    choose output format with n samples per second\n\
-\t--out-channels n:      choose output format with n channels\n\
-\t--out-bitdepth n:      choose output format with n bits per sample\n\
-\t--ignorelength, -i:    ignore length in WAV header\n\
-\t--bufferstdin:         buffer data from stdin for 2pass encoding in RAM\n\
-\tOptions for raw PCM input:\n\
-\t--raw:                 input is raw PCM data (headerless)\n\
-\t--raw-samplerate:      sample rate (default = 44100)\n\
-\t--raw-channels:        number of channels (default = 2)\n\
-\t--raw-bitdepth:        bit depth (default = 16)\n\
-Other options:\n\
-\t--priority, --nice:    set low priority\n\
-\t--verbose, -v:         print format details to stderr\n\
-\t--silent, -s:          suppress progress messages\n\
-\t--print-formats:       print all available codecs and formats\n\
-\t--help, -h:            show this text\n\
-\t--longhelp:            show extended help with examples\n\
-Tagging options:\n\
-\t--title <x>, --tracknumber <x>, --artist <x>, --album <x>,\n\
-\t--year <x>, --genre <x>, --composer <x>, --albumartist <x>,\n\
-\t--discnumber <x>, --comment <x>  or --tag <name>=<value>\n"
-    );
+    emit(concat!(
+        "Options:\n",
+        "  -q, --quality <n>          One-pass VBR quality: 10, 25, 50, 75, 90, or 98\n",
+        "                              Implies --mode vbr; does not select Lossless\n",
+        "                              Resulting bitrate varies with the audio\n",
+        "  -b, --bitrate <n>          Bitrate in kbps for CBR/two-pass modes\n",
+        "                              (default: 128; xWMA: 48)\n",
+        "  -c, --codec <name>         Select codec:\n",
+        "        standard | std         WMA Standard (default)\n",
+        "        professional | pro     WMA Professional\n",
+        "        lossless | lsl         WMA Lossless\n",
+        "        voice | vox            WMA Voice\n",
+        "  -m, --mode <name>          Select encoding mode:\n",
+        "        cbr                    CBR (Standard/Pro default without -q)\n",
+        "        cbr2pass               CBR two-pass (bitrate-based)\n",
+        "        vbr                    VBR one-pass (quality-based)\n",
+        "        vbr2pass               VBR two-pass (bitrate-based)\n",
+        "      --xwma                 Emit xWMA (RIFF/XWMA for XAudio2); auto for .xwma\n",
+        "      --out-samplerate <n>   Choose output format with n samples per second\n",
+        "      --out-channels <n>     Choose output format with n channels\n",
+        "      --out-bitdepth <n>     Choose output format with n bits per sample\n",
+        "  -i, --ignorelength        Ignore length in WAV header\n",
+        "      --bufferstdin         Compatibility no-op; two-pass stdin uses a temp file\n",
+        "\n",
+        "Raw PCM input:\n",
+        "      --raw                 Input is raw PCM data (headerless)\n",
+        "      --raw-samplerate <n>  Sample rate (default: 44100)\n",
+        "      --raw-channels <n>    Number of channels (default: 2)\n",
+        "      --raw-bitdepth <n>    Bit depth (default: 16)\n",
+        "Other options:\n",
+        "      --priority, --nice    Set low priority\n",
+        "  -v, --verbose             Print format details to stderr\n",
+        "  -s, --silent              Suppress progress messages\n",
+        "      --print-formats       Print all available codecs and formats\n",
+        "  -h, --help                Show this text\n",
+        "      --longhelp            Show extended help with examples\n",
+        "Tagging options:\n",
+        "      --title <x>, --tracknumber <x>, --artist <x>, --album <x>,\n",
+        "      --year <x>, --genre <x>, --composer <x>, --albumartist <x>,\n",
+        "      --discnumber <x>, --comment <x>, or --tag <name>=<value>\n",
+    ));
 }
 
 fn print_long_help(exe: &str) {
@@ -454,6 +546,15 @@ Modes & formats:\n\
 \tresample/downmix; use --out-samplerate / --out-channels / --out-bitdepth to\n\
 \tsteer it, or --print-formats to list everything the system offers.\n\
 \n\
+Two-pass input:\n\
+\tA seekable input file is read once per pass. Two-pass stdin is automatically\n\
+\tcached in a temporary disk file; --bufferstdin is a compatibility no-op.\n\
+\n\
+WMA Lossless:\n\
+\tThe Windows runtime exposes specific profiles, commonly stereo or 5.1 up to\n\
+\t24-bit/96 kHz. It may not expose intermediate layouts such as 4-channel.\n\
+\tDownmixing with --out-channels 2 does not preserve the original channel layout.\n\
+\n\
 xWMA:\n\
 \tAlways WMA2 (Standard) CBR; bitrates 20/32/48/64/96/160/192 kbps (default 48).\n\
 \tWritten with an accurate dpds seek table. Both .wma and .xwma decode back to\n\
@@ -464,4 +565,61 @@ Notes:\n\
 \truntime (wmvcore.dll); WMA/ASF cannot stream to a raw pipe, so stdout output\n\
 \tis staged through a temp file.\n"
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(options: &[&str]) -> Params {
+        let mut argv = vec!["WMAEncodeRS".to_string(), "input.wav".to_string()];
+        argv.extend(options.iter().map(|value| value.to_string()));
+        Params::parse(&argv).expect("test arguments should parse")
+    }
+
+    #[test]
+    fn quality_100_points_to_the_lossless_codec() {
+        let mut params = parse(&["-q", "100"]);
+        let error = match resolve_encoding_options(&mut params) {
+            Err(error) => error,
+            Ok(_) => panic!("q100 must be rejected"),
+        };
+
+        assert!(error.message.contains("--codec lossless"));
+    }
+
+    #[test]
+    fn two_pass_vbr_rejects_quality_instead_of_ignoring_it() {
+        let mut params = parse(&["-c", "std", "-m", "vbr2pass", "-q", "98"]);
+        let error = match resolve_encoding_options(&mut params) {
+            Err(error) => error,
+            Ok(_) => panic!("vbr2pass must use bitrate"),
+        };
+
+        assert!(error.message.contains("two-pass modes use --bitrate"));
+    }
+
+    #[test]
+    fn lossless_uses_its_internal_quality_marker() {
+        let mut params = parse(&["-c", "lossless"]);
+        let (codec, is_vbr, passes, quality) =
+            resolve_encoding_options(&mut params).expect("lossless defaults should resolve");
+
+        assert!(codec == WmaCodec::Lossless);
+        assert!(is_vbr);
+        assert_eq!(passes, 1);
+        assert_eq!(quality, 100);
+    }
+
+    #[test]
+    fn documented_vbr_quality_resolves() {
+        let mut params = parse(&["-c", "std", "-m", "vbr", "-q", "98"]);
+        let (codec, is_vbr, passes, quality) =
+            resolve_encoding_options(&mut params).expect("q98 should resolve");
+
+        assert!(codec == WmaCodec::Standard);
+        assert!(is_vbr);
+        assert_eq!(passes, 1);
+        assert_eq!(quality, 98);
+    }
 }
