@@ -38,11 +38,13 @@ output**.
 - Clarifies quality VBR, Lossless profile availability, and reliable foobar2000
   two-pass presets.
 
-## Build
+## Platform and build
 
-Requires the Rust toolchain (`x86_64-pc-windows-msvc`) and a normal Windows install
-(the Windows Media runtime). No external libraries to link — the `windows` crate
-binds `wmvcore.dll` directly.
+Supported operating systems are **64-bit Windows 10 and Windows 11**. Windows XP,
+Vista, 7, and 8 are not supported. Building requires the Rust toolchain
+(`x86_64-pc-windows-msvc`) and the Windows Media runtime included with Windows.
+No external libraries are required; the `windows` crate binds `wmvcore.dll`
+directly.
 
 ```sh
 cargo build --release
@@ -125,13 +127,13 @@ cat song.wav | WMAEncodeRS -s - -  > out.wma     # WAV in, WMA out via stdout
 --out-channels n        target channel count
 --out-bitdepth n        target bit depth
 --ignorelength, -i      ignore the length in the WAV header
---bufferstdin           compatibility no-op; two-pass stdin uses a temp file
+--bufferstdin           accepted for old command lines; has no effect
 --raw                   headerless raw PCM input
 --raw-samplerate / --raw-channels / --raw-bitdepth
 --priority, --nice      run at idle priority
 --verbose, -v           print format details to stderr
 --silent, -s            suppress progress
---print-formats         list every codec/format the system supports
+--print-formats         show runtime DLL version and its codec/profile table
 --help, -h              full help; --longhelp  extended help with examples
 Tagging: --title --tracknumber --artist --album --year --genre
          --composer --albumartist --discnumber --comment  --tag name=value
@@ -142,6 +144,41 @@ select WMA Lossless; use `--codec lossless` without `--quality`. Both two-pass
 modes are bitrate-based and use `-b`. In quality-based VBR, the resulting
 bitrate varies with the audio; the 128 kbps default applies only to
 bitrate-based modes.
+
+### Runtime codec/profile table
+
+`--print-formats` asks the loaded Windows Media runtime for its actual audio
+codecs and profiles through `IWMCodecInfo3`. It prints the loaded `wmvcore.dll`
+path and file version first, followed by a table grouped by the codec names that
+runtime exposes. It does not use a hard-coded profile list or scan third-party
+codec DLLs.
+
+The table's mode, pass count, bitrate or quality, sample rate, channel count,
+bit depth, and channel mask come from the runtime's structured codec media
+types. A six-channel row is labeled `6 (5.1 ...)` only when the returned
+Microsoft speaker mask confirms that layout; otherwise it is shown as
+`6 (layout unspecified)`. The `Flags` column retains runtime distinctions such
+as `Low Delay` and `A/V optimized`.
+
+Example header (the path, version, codecs, and rows depend on the current
+Windows installation):
+
+```text
+Windows Media runtime:
+  DLL: %SystemRoot%\System32\wmvcore.dll
+  File version: <installed file version>
+  Source: codecs and profiles enumerated from this runtime via IWMCodecInfo3
+```
+
+### Two-pass stdin and `--bufferstdin`
+
+A seekable input file is read directly for each pass. Literal `-` stdin cannot
+be rewound, so a Standard/Professional two-pass encode always copies that input
+to a temporary **disk** file and replays it for the second pass.
+
+`--bufferstdin` is retained only so older command lines are still accepted. It
+has no effect: it does not enable RAM buffering, does not force disk buffering,
+and is not required for two-pass encoding.
 
 ## Notes on WMA behavior
 
@@ -358,10 +395,10 @@ temporary WAV, which WMAEncodeRS can read once per pass.
 | **CBR 2-pass 192k** (alt) | `%s %d -s -c std -m cbr2pass -b 192` |
 
 > `%s` makes foobar create the temporary input WAV. Neither `-i` nor
-> `--bufferstdin` is needed. `--bufferstdin` is accepted for command-line
-> compatibility but is currently a no-op. If literal `-` stdin is used for a
-> Standard/Pro two-pass encode, WMAEncodeRS automatically caches the first-pass
-> PCM in a temporary disk file and replays it for the second pass.
+> `--bufferstdin` is needed. If literal `-` stdin is used for a Standard/Pro
+> two-pass encode, WMAEncodeRS automatically caches the input PCM in a temporary
+> disk file and replays it for the second pass. `--bufferstdin` is accepted for
+> old command lines but has no effect and does not select RAM buffering.
 
 **Note:** there is no *quality-based* 2-pass in WMA — 2-pass modes are always bitrate-targeted. If you want quality-based, that's 1-pass `vbr` with `-q` (e.g. `- %d -s -q 90`).
 

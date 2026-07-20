@@ -9,7 +9,11 @@
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVEFORMATEXTENSIBLE};
 use windows::Win32::Media::WindowsMediaFormat::*;
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, IDLE_PRIORITY_CLASS};
 
 use crate::util::{guess_channel_mask, AppError, Result, ERROR_ENCODER};
@@ -341,9 +345,36 @@ impl WmaEncoder {
         // Accumulate into a buffer and write once, so a closed pipe (e.g.
         // `--print-formats | head`) ends cleanly instead of panicking.
         let mut out = String::new();
+        if let Some(runtime) = unsafe { windows_media_runtime_info() } {
+            let _ = writeln!(out, "Windows Media runtime:");
+            let _ = writeln!(out, "  DLL: {}", runtime.path);
+            let _ = writeln!(
+                out,
+                "  File version: {}",
+                runtime.version.as_deref().unwrap_or("unavailable")
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Windows Media runtime: wmvcore.dll (version unavailable)"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "  Source: codecs and profiles enumerated from this runtime via IWMCodecInfo3\n"
+        );
+
         for codec_index in 0..codec_count {
             let name = unsafe { get_codec_name(&codec_info, codec_index)? };
-            let _ = writeln!(out, "Formats for codec {name}:");
+            let _ = writeln!(out, "Codec: {name}");
+            let _ = writeln!(
+                out,
+                "Mode  Passes  Rate/Q     Hz      Channels                 Bits  Flags"
+            );
+            let _ = writeln!(
+                out,
+                "----  ------  ---------  ------  -----------------------  ----  -----"
+            );
 
             for i in 0..=1 {
                 let is_vbr = i == 1;
@@ -365,9 +396,8 @@ impl WmaEncoder {
                             &num_passes.to_ne_bytes(),
                         );
                     }
-                    let fmt_count = unsafe {
-                        codec_info.GetCodecFormatCount(&WMMEDIATYPE_Audio, codec_index)?
-                    };
+                    let fmt_count =
+                        unsafe { codec_info.GetCodecFormatCount(&WMMEDIATYPE_Audio, codec_index)? };
                     if fmt_count == 0 {
                         continue;
                     }
@@ -377,14 +407,27 @@ impl WmaEncoder {
                     if tag == WmaCodec::Voice as u16 && (is_vbr || num_passes > 1) {
                         continue;
                     }
-                    let _ = writeln!(out, "{} {num_passes}-pass mode", if is_vbr { "VBR" } else { "CBR" });
                     for fmt_index in 0..fmt_count {
-                        let desc = unsafe {
-                            get_codec_format_desc(&codec_info, codec_index, fmt_index)?
-                        };
-                        if !desc.contains("(A/V)") {
-                            let _ = writeln!(out, "\t{desc}");
+                        let desc =
+                            unsafe { get_codec_format_desc(&codec_info, codec_index, fmt_index)? };
+                        let format = unsafe {
+                            get_codec_format_details(&codec_info, codec_index, fmt_index)?
                         }
+                        .ok_or_else(|| {
+                            AppError::new(
+                                "The Windows Media runtime returned an invalid audio format",
+                                ERROR_ENCODER,
+                            )
+                        })?;
+                        let mode = if is_vbr { "VBR" } else { "CBR" };
+                        let rate = format.rate_or_quality();
+                        let channels = format.channel_label();
+                        let flags = format.profile_flags(is_vbr, &desc);
+                        let _ = writeln!(
+                            out,
+                            "{mode:<4}  {num_passes:>6}  {rate:<9}  {:>6}  {channels:<23}  {:>4}  {flags}",
+                            format.sample_rate, format.bits_per_sample
+                        );
                     }
                 }
             }
@@ -393,6 +436,207 @@ impl WmaEncoder {
         let _ = std::io::stdout().write_all(out.as_bytes());
         Ok(())
     }
+}
+
+const WAVEFORMATEX_BYTES: usize = 18;
+const WMAUDIO3_VALID_BITS_OFFSET: usize = WAVEFORMATEX_BYTES;
+const WMAUDIO3_CHANNEL_MASK_OFFSET: usize = WAVEFORMATEX_BYTES + 2;
+const WMAUDIO3_MIN_BYTES: usize = WMAUDIO3_CHANNEL_MASK_OFFSET + 4;
+
+const SPEAKER_MONO: u32 = 0x0004;
+const SPEAKER_STEREO: u32 = 0x0003;
+const SPEAKER_2POINT1: u32 = 0x000B;
+const SPEAKER_3POINT0: u32 = 0x0007;
+const SPEAKER_3POINT1: u32 = 0x000F;
+const SPEAKER_QUAD: u32 = 0x0033;
+const SPEAKER_SURROUND: u32 = 0x0107;
+const SPEAKER_5POINT0_SURROUND: u32 = 0x0607;
+const SPEAKER_5POINT1_BACK: u32 = 0x003F;
+const SPEAKER_5POINT1_SURROUND: u32 = 0x060F;
+const SPEAKER_7POINT0: u32 = 0x0637;
+const SPEAKER_7POINT1_WIDE: u32 = 0x00FF;
+const SPEAKER_7POINT1_SURROUND: u32 = 0x063F;
+
+#[derive(Debug, PartialEq, Eq)]
+struct CodecFormatDetails {
+    format_tag: u16,
+    channels: u16,
+    sample_rate: u32,
+    avg_bytes_per_sec: u32,
+    bits_per_sample: u16,
+    channel_mask: Option<u32>,
+}
+
+impl CodecFormatDetails {
+    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < WAVEFORMATEX_BYTES {
+            return None;
+        }
+
+        let format_tag = u16::from_le_bytes(bytes[0..2].try_into().ok()?);
+        let channels = u16::from_le_bytes(bytes[2..4].try_into().ok()?);
+        let sample_rate = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+        let avg_bytes_per_sec = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+        let wave_bits = u16::from_le_bytes(bytes[14..16].try_into().ok()?);
+
+        // WMA Pro and WMA Lossless use the WMAUDIO3 extra fields returned by
+        // the runtime.  Accept a mask only when it names exactly nChannels;
+        // otherwise report the layout as unspecified instead of guessing.
+        let has_wmaudio3_fields = matches!(
+            format_tag,
+            x if x == WmaCodec::Professional as u16 || x == WmaCodec::Lossless as u16
+        ) && bytes.len() >= WMAUDIO3_MIN_BYTES;
+        let valid_bits = has_wmaudio3_fields.then(|| {
+            u16::from_le_bytes([
+                bytes[WMAUDIO3_VALID_BITS_OFFSET],
+                bytes[WMAUDIO3_VALID_BITS_OFFSET + 1],
+            ])
+        });
+        let channel_mask = has_wmaudio3_fields
+            .then(|| {
+                u32::from_le_bytes([
+                    bytes[WMAUDIO3_CHANNEL_MASK_OFFSET],
+                    bytes[WMAUDIO3_CHANNEL_MASK_OFFSET + 1],
+                    bytes[WMAUDIO3_CHANNEL_MASK_OFFSET + 2],
+                    bytes[WMAUDIO3_CHANNEL_MASK_OFFSET + 3],
+                ])
+            })
+            .filter(|mask| *mask != 0 && mask.count_ones() == channels as u32);
+
+        Some(Self {
+            format_tag,
+            channels,
+            sample_rate,
+            avg_bytes_per_sec,
+            bits_per_sample: valid_bits.filter(|bits| *bits != 0).unwrap_or(wave_bits),
+            channel_mask,
+        })
+    }
+
+    fn quality(&self) -> Option<u8> {
+        ((self.avg_bytes_per_sec & 0x7FFF_FF00) == 0x7FFF_FF00)
+            .then_some((self.avg_bytes_per_sec & 0xFF) as u8)
+    }
+
+    fn bitrate_kbps(&self) -> u32 {
+        ((self.avg_bytes_per_sec as u64 * 8 + 100) / 1000) as u32
+    }
+
+    fn rate_or_quality(&self) -> String {
+        match self.quality() {
+            Some(quality) => format!("Q{quality}"),
+            None => format!("{} kbps", self.bitrate_kbps()),
+        }
+    }
+
+    fn channel_label(&self) -> String {
+        let layout = match self.channel_mask {
+            Some(SPEAKER_MONO) => "mono",
+            Some(SPEAKER_STEREO) => "stereo",
+            Some(SPEAKER_2POINT1) => "2.1",
+            Some(SPEAKER_3POINT0) => "3.0",
+            Some(SPEAKER_3POINT1) => "3.1",
+            Some(SPEAKER_QUAD) => "quad",
+            Some(SPEAKER_SURROUND) => "surround",
+            Some(SPEAKER_5POINT0_SURROUND) => "5.0",
+            Some(SPEAKER_5POINT1_BACK) => "5.1 back",
+            Some(SPEAKER_5POINT1_SURROUND) => "5.1 surround",
+            Some(SPEAKER_7POINT0) => "7.0",
+            Some(SPEAKER_7POINT1_WIDE) => "7.1 wide",
+            Some(SPEAKER_7POINT1_SURROUND) => "7.1 surround",
+            Some(mask) => return format!("{} (mask 0x{mask:08X})", self.channels),
+            None if self.channels == 1 => "mono",
+            None if self.channels == 2 => "stereo",
+            None => return format!("{} (layout unspecified)", self.channels),
+        };
+        format!("{} ({layout})", self.channels)
+    }
+
+    fn profile_flags(&self, is_vbr: bool, desc: &str) -> String {
+        let mut flags = Vec::new();
+        let is_standard_or_pro = matches!(
+            self.format_tag,
+            x if x == WmaCodec::Standard as u16 || x == WmaCodec::Professional as u16
+        );
+        // Microsoft defines Standard/Pro low-delay profiles as CBR profiles
+        // with odd-numbered bitrates (except the 5 kbps mono format).  Keep the
+        // description check too, since the runtime explicitly labels them.
+        let low_delay = desc.contains("Low Delay")
+            || (!is_vbr
+                && is_standard_or_pro
+                && self.quality().is_none()
+                && self.bitrate_kbps() > 5
+                && self.bitrate_kbps() % 2 == 1);
+        if low_delay {
+            flags.push("Low Delay");
+        }
+        if desc.contains("(A/V)") {
+            flags.push("A/V optimized");
+        }
+        if flags.is_empty() {
+            "-".to_string()
+        } else {
+            flags.join(", ")
+        }
+    }
+}
+
+struct RuntimeInfo {
+    path: String,
+    version: Option<String>,
+}
+
+unsafe fn windows_media_runtime_info() -> Option<RuntimeInfo> {
+    let dll = to_wide("wmvcore.dll");
+    let module = GetModuleHandleW(PCWSTR(dll.as_ptr())).ok()?;
+    let mut path_buf = vec![0u16; 32_768];
+    let path_len = GetModuleFileNameW(module, &mut path_buf) as usize;
+    if path_len == 0 || path_len >= path_buf.len() {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&path_buf[..path_len]);
+    let wide_path = to_wide(&path);
+    let info_size = GetFileVersionInfoSizeW(PCWSTR(wide_path.as_ptr()), None);
+    let version = if info_size == 0 {
+        None
+    } else {
+        let mut info_bytes = vec![0u8; info_size as usize];
+        GetFileVersionInfoW(
+            PCWSTR(wide_path.as_ptr()),
+            0,
+            info_size,
+            info_bytes.as_mut_ptr().cast(),
+        )
+        .ok()?;
+        let root = to_wide("\\");
+        let mut fixed_ptr = std::ptr::null_mut();
+        let mut fixed_len = 0u32;
+        if !VerQueryValueW(
+            info_bytes.as_ptr().cast(),
+            PCWSTR(root.as_ptr()),
+            &mut fixed_ptr,
+            &mut fixed_len,
+        )
+        .as_bool()
+            || fixed_ptr.is_null()
+            || fixed_len < std::mem::size_of::<VS_FIXEDFILEINFO>() as u32
+        {
+            None
+        } else {
+            let fixed = std::ptr::read_unaligned(fixed_ptr.cast::<VS_FIXEDFILEINFO>());
+            (fixed.dwSignature == 0xFEEF_04BD).then(|| {
+                format!(
+                    "{}.{}.{}.{}",
+                    fixed.dwFileVersionMS >> 16,
+                    fixed.dwFileVersionMS & 0xFFFF,
+                    fixed.dwFileVersionLS >> 16,
+                    fixed.dwFileVersionLS & 0xFFFF
+                )
+            })
+        }
+    };
+
+    Some(RuntimeInfo { path, version })
 }
 
 unsafe fn get_codec_name(ci: &IWMCodecInfo3, idx: u32) -> Result<String> {
@@ -410,14 +654,22 @@ unsafe fn get_codec_name(ci: &IWMCodecInfo3, idx: u32) -> Result<String> {
 
 /// Read the WAVEFORMATEX format tag of a codec's format (0 if unavailable).
 unsafe fn get_format_tag(ci: &IWMCodecInfo3, cidx: u32, fidx: u32) -> Result<u16> {
+    Ok(get_codec_format_details(ci, cidx, fidx)?.map_or(0, |format| format.format_tag))
+}
+
+unsafe fn get_codec_format_details(
+    ci: &IWMCodecInfo3,
+    cidx: u32,
+    fidx: u32,
+) -> Result<Option<CodecFormatDetails>> {
     let sc: IWMStreamConfig = ci.GetCodecFormat(&WMMEDIATYPE_Audio, cidx, fidx)?;
     let props: IWMMediaProps = sc.cast()?;
     let (_storage, ptype) = read_media_type(|p, c| props.GetMediaType(p, c))?;
-    if (*ptype).cbFormat < std::mem::size_of::<WAVEFORMATEX>() as u32 {
-        return Ok(0);
+    if (*ptype).pbFormat.is_null() {
+        return Ok(None);
     }
-    let wave = (*ptype).pbFormat as *const WAVEFORMATEX;
-    Ok((*wave).wFormatTag)
+    let bytes = std::slice::from_raw_parts((*ptype).pbFormat, (*ptype).cbFormat as usize);
+    Ok(CodecFormatDetails::from_bytes(bytes))
 }
 
 unsafe fn get_codec_format_desc(ci: &IWMCodecInfo3, cidx: u32, fidx: u32) -> Result<String> {
@@ -633,4 +885,65 @@ pub(crate) fn get_codec_format(
     }
     *req = best;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn format_bytes(tag: u16, channels: u16, rate: u32, avg: u32, bits: u16) -> Vec<u8> {
+        let mut bytes = vec![0u8; WAVEFORMATEX_BYTES];
+        bytes[0..2].copy_from_slice(&tag.to_le_bytes());
+        bytes[2..4].copy_from_slice(&channels.to_le_bytes());
+        bytes[4..8].copy_from_slice(&rate.to_le_bytes());
+        bytes[8..12].copy_from_slice(&avg.to_le_bytes());
+        bytes[14..16].copy_from_slice(&bits.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn parses_documented_wmaudio3_precision_and_channel_mask() {
+        let mut bytes = format_bytes(WmaCodec::Lossless as u16, 6, 96_000, 0x7FFF_FF64, 24);
+        bytes.extend_from_slice(&24u16.to_le_bytes());
+        bytes.extend_from_slice(&SPEAKER_5POINT1_SURROUND.to_le_bytes());
+
+        let format = CodecFormatDetails::from_bytes(&bytes).unwrap();
+        assert_eq!(format.bits_per_sample, 24);
+        assert_eq!(format.channel_mask, Some(SPEAKER_5POINT1_SURROUND));
+        assert_eq!(format.channel_label(), "6 (5.1 surround)");
+        assert_eq!(format.rate_or_quality(), "Q100");
+    }
+
+    #[test]
+    fn does_not_guess_a_multichannel_layout_without_a_valid_mask() {
+        let bytes = format_bytes(WmaCodec::Standard as u16, 6, 48_000, 24_000, 16);
+        let format = CodecFormatDetails::from_bytes(&bytes).unwrap();
+        assert_eq!(format.channel_label(), "6 (layout unspecified)");
+
+        let mut mismatched = format_bytes(WmaCodec::Professional as u16, 8, 48_000, 24_000, 24);
+        mismatched.extend_from_slice(&24u16.to_le_bytes());
+        mismatched.extend_from_slice(&SPEAKER_5POINT1_SURROUND.to_le_bytes());
+        let format = CodecFormatDetails::from_bytes(&mismatched).unwrap();
+        assert_eq!(format.channel_mask, None);
+        assert_eq!(format.channel_label(), "8 (layout unspecified)");
+    }
+
+    #[test]
+    fn labels_documented_odd_cbr_profiles_as_low_delay() {
+        let bytes = format_bytes(WmaCodec::Standard as u16, 2, 44_100, 23_875, 16);
+        let format = CodecFormatDetails::from_bytes(&bytes).unwrap();
+        assert_eq!(format.rate_or_quality(), "191 kbps");
+        assert_eq!(format.profile_flags(false, ""), "Low Delay");
+        assert_eq!(format.profile_flags(true, ""), "-");
+    }
+
+    #[test]
+    fn preserves_a_v_profile_visibility_as_a_flag() {
+        let bytes = format_bytes(WmaCodec::Professional as u16, 2, 48_000, 24_000, 24);
+        let format = CodecFormatDetails::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            format.profile_flags(false, "192 kbps, 48 kHz (A/V)"),
+            "A/V optimized"
+        );
+    }
 }

@@ -504,7 +504,8 @@ fn print_help(exe: &str) {
         "      --out-channels <n>     Choose output format with n channels\n",
         "      --out-bitdepth <n>     Choose output format with n bits per sample\n",
         "  -i, --ignorelength        Ignore length in WAV header\n",
-        "      --bufferstdin         Compatibility no-op; two-pass stdin uses a temp file\n",
+        "      --bufferstdin         Accepted for old command lines; has no effect\n",
+        "                              Two-pass stdin always uses a temporary disk file\n",
         "\n",
         "Raw PCM input:\n",
         "      --raw                 Input is raw PCM data (headerless)\n",
@@ -515,7 +516,7 @@ fn print_help(exe: &str) {
         "      --priority, --nice    Set low priority\n",
         "  -v, --verbose             Print format details to stderr\n",
         "  -s, --silent              Suppress progress messages\n",
-        "      --print-formats       Print all available codecs and formats\n",
+        "      --print-formats       Show the runtime DLL version and codec/profile table\n",
         "  -h, --help                Show this text\n",
         "      --longhelp            Show extended help with examples\n",
         "Tagging options:\n",
@@ -548,7 +549,8 @@ Modes & formats:\n\
 \n\
 Two-pass input:\n\
 \tA seekable input file is read once per pass. Two-pass stdin is automatically\n\
-\tcached in a temporary disk file; --bufferstdin is a compatibility no-op.\n\
+\tcached in a temporary disk file. --bufferstdin is accepted for old command\n\
+\tlines but has no effect; it does not select RAM buffering.\n\
 \n\
 WMA Lossless:\n\
 \tThe Windows runtime exposes specific profiles, commonly stereo or 5.1 up to\n\

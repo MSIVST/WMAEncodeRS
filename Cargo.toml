@@ -22,6 +22,8 @@ features = [
     "Win32_Media_Audio",
     "Win32_Media_KernelStreaming",
     "Win32_Media_WindowsMediaFormat",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
     "Win32_System_SystemServices",
 ]
 
