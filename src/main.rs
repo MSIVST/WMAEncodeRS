@@ -22,7 +22,7 @@ fn emit(s: &str) {
 }
 
 const PROGRAM: &str = "WMAEncodeRS";
-const VERSION: &str = "0.5.1";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const VBR_QUALITIES: [i32; 6] = [10, 25, 50, 75, 90, 98];
 
 fn main() -> std::process::ExitCode {
