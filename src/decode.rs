@@ -7,10 +7,12 @@
 //! FFI/COM boundary -> `unsafe` is allowed here; blocks carry SAFETY notes.
 #![allow(unsafe_code)]
 
+use std::io::Write as _;
+
 use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Media::Audio::WAVEFORMATEX;
 use windows::Win32::Media::WindowsMediaFormat::{
-    WMCreateSyncReader, INSSBuffer, IWMOutputMediaProps, IWMSyncReader, WM_MEDIA_TYPE,
+    INSSBuffer, IWMOutputMediaProps, IWMSyncReader, WMCreateSyncReader, WM_MEDIA_TYPE,
 };
 
 use crate::util::{AppError, Result, ERROR_CANNOT_OPEN_INFILE, ERROR_CANNOT_OPEN_OUTFILE};
@@ -51,7 +53,10 @@ pub fn wma_to_wav(input: &str, output: &str, verbose: bool) -> Result<()> {
         let pmt = storage.as_mut_ptr() as *mut WM_MEDIA_TYPE;
         props.GetMediaType(pmt, &mut size)?;
         if (*pmt).cbFormat < std::mem::size_of::<WAVEFORMATEX>() as u32 {
-            return Err(AppError::new("WMA input has no PCM output format", ERROR_CANNOT_OPEN_INFILE));
+            return Err(AppError::new(
+                "WMA input has no PCM output format",
+                ERROR_CANNOT_OPEN_INFILE,
+            ));
         }
         let wave = (*pmt).pbFormat as *const WAVEFORMATEX;
         let fmt = PcmFormat {
@@ -85,7 +90,8 @@ pub fn wma_to_wav(input: &str, output: &str, verbose: bool) -> Result<()> {
 
     write_wav(output, &fmt, &data)?;
     if verbose {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "decoded: {} Hz, {} ch, {}-bit PCM, {} bytes",
             fmt.sample_rate,
             fmt.channels,

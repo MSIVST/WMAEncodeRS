@@ -86,7 +86,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 
 /// Two-step GetMediaType into an 8-byte-aligned buffer.
 /// Returns the backing storage (keep alive) and a pointer to the media type.
-unsafe fn read_media_type<F>(getf: F) -> Result<(Vec<u64>, *mut WM_MEDIA_TYPE)>
+pub(crate) unsafe fn read_media_type<F>(getf: F) -> Result<(Vec<u64>, *mut WM_MEDIA_TYPE)>
 where
     F: Fn(*mut WM_MEDIA_TYPE, *mut u32) -> windows::core::Result<()>,
 {
@@ -163,9 +163,8 @@ impl WmaEncoder {
             self.convert_1ch_to_2 = true;
         }
 
-        let stream_config: IWMStreamConfig = unsafe {
-            codec_info.GetCodecFormat(&WMMEDIATYPE_Audio, target_codec, target_format)?
-        };
+        let stream_config: IWMStreamConfig =
+            unsafe { codec_info.GetCodecFormat(&WMMEDIATYPE_Audio, target_codec, target_format)? };
         unsafe { stream_config.SetStreamNumber(1)? };
 
         let profile: IWMProfile = unsafe { self.profile_manager.CreateEmptyProfile(WMT_VER_9_0)? };
@@ -180,12 +179,14 @@ impl WmaEncoder {
         }
 
         let input_props: IWMInputMediaProps = unsafe { writer.GetInputProps(0)? };
-        let (_storage, ptype) =
-            unsafe { read_media_type(|p, c| input_props.GetMediaType(p, c)) }?;
+        let (_storage, ptype) = unsafe { read_media_type(|p, c| input_props.GetMediaType(p, c)) }?;
 
         unsafe {
             if (*ptype).cbFormat < std::mem::size_of::<WAVEFORMATEX>() as u32 {
-                return Err(AppError::new("WMA encoder: bad input media type", ERROR_ENCODER));
+                return Err(AppError::new(
+                    "WMA encoder: bad input media type",
+                    ERROR_ENCODER,
+                ));
             }
             let wave = (*ptype).pbFormat as *mut WAVEFORMATEX;
 
@@ -215,7 +216,10 @@ impl WmaEncoder {
 
             let fmt_count = writer.GetInputFormatCount(0)?;
             if fmt_count == 0 {
-                return Err(AppError::new("WMA encoder: no input formats", ERROR_ENCODER));
+                return Err(AppError::new(
+                    "WMA encoder: no input formats",
+                    ERROR_ENCODER,
+                ));
             }
         }
 
@@ -325,11 +329,16 @@ impl WmaEncoder {
             unsafe { std::slice::from_raw_parts(wvalue.as_ptr() as *const u8, cb as usize) };
         let mut index: u16 = 0;
         unsafe {
-            writer
-                .cast::<IWMHeaderInfo3>()
-                .ok();
+            writer.cast::<IWMHeaderInfo3>().ok();
             header_info
-                .AddAttribute(0, PCWSTR(wname.as_ptr()), &mut index, WMT_TYPE_STRING, 0, bytes)
+                .AddAttribute(
+                    0,
+                    PCWSTR(wname.as_ptr()),
+                    &mut index,
+                    WMT_TYPE_STRING,
+                    0,
+                    bytes,
+                )
                 .is_ok()
         }
     }
@@ -641,7 +650,12 @@ unsafe fn windows_media_runtime_info() -> Option<RuntimeInfo> {
 
 unsafe fn get_codec_name(ci: &IWMCodecInfo3, idx: u32) -> Result<String> {
     let mut size: u32 = 0;
-    ci.GetCodecName(&WMMEDIATYPE_Audio, idx, windows::core::PWSTR::null(), &mut size)?;
+    ci.GetCodecName(
+        &WMMEDIATYPE_Audio,
+        idx,
+        windows::core::PWSTR::null(),
+        &mut size,
+    )?;
     let mut buf = vec![0u16; size as usize];
     ci.GetCodecName(
         &WMMEDIATYPE_Audio,
@@ -649,7 +663,9 @@ unsafe fn get_codec_name(ci: &IWMCodecInfo3, idx: u32) -> Result<String> {
         windows::core::PWSTR(buf.as_mut_ptr()),
         &mut size,
     )?;
-    Ok(String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string())
+    Ok(String::from_utf16_lossy(&buf)
+        .trim_end_matches('\0')
+        .to_string())
 }
 
 /// Read the WAVEFORMATEX format tag of a codec's format (0 if unavailable).
@@ -691,7 +707,9 @@ unsafe fn get_codec_format_desc(ci: &IWMCodecInfo3, cidx: u32, fidx: u32) -> Res
         windows::core::PWSTR(buf.as_mut_ptr()),
         &mut size,
     )?;
-    Ok(String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string())
+    Ok(String::from_utf16_lossy(&buf)
+        .trim_end_matches('\0')
+        .to_string())
 }
 
 /// Find the codec/format indices matching the request (mirrors getCodecFormat).

@@ -1,22 +1,27 @@
 # WMAEncodeRS
 
-A command-line **Windows Media Audio encoder** for Windows — a Rust port of
-lvqcl's [WMAEncode](https://hydrogenaud.io/index.php/topic,90519.0.html), extended
-to also emit **xWMA** (the RIFF format used by XAudio2 in games, à la Microsoft's
-`xWMAEncode`). It turns WAV / raw PCM into fully-working `.wma` or `.xwma` using the
-**built-in Windows Media Format runtime** (`wmvcore.dll`) — the same encoder Windows
-itself uses — so output is maximally compatible and DRM-free. It is **bidirectional**:
-a `.wma` input is decoded back to WAV.
+WMAEncodeRS is a Windows command-line audio converter. It began as a Rust port of
+lvqcl's [WMAEncode](https://hydrogenaud.io/index.php/topic,90519.0.html). It
+encodes PCM to WMA1, WMA2, or xWMA and decodes those formats to WAV. The
+Windows release also supports XMA2 conversion with the Xbox GDK tool.
 
-WAV/PCM -> WMA via the built-in Windows Media Format SDK (wmvcore).
-Supports **WMA Standard, Professional, Lossless, and Voice** in CBR / VBR / two-pass
-modes, with tagging, raw-PCM input, stdin input, stdout piping, and **`.xwma`
-output**.
+## Codec support
+
+| Format | Encode | Decode | Pipes | Main options |
+|---|---|---|---|---|
+| **WMA1** `.wma` | Built-in Rust encoder. Use 16-bit PCM WAV, mono or stereo, at 8–48 kHz. | Windows Media to WAV. | File paths for encoding. Decoded WAV can go to stdout. | `-c wma1 -b 96`. Constant bitrate (CBR), 24–320 kbps. Default 96. |
+| **WMA2** `.wma` | Windows Media. Default for `.wma` output. | Windows Media to WAV. | WAV or raw PCM in. WMA or decoded WAV out. | `-c wma2`. Use `-b` for CBR or two-pass mode. Use `-q` for quality-based variable bitrate (VBR). Default CBR is 128 kbps. |
+| **xWMA** `.xwma` | Built-in xWMA writer with Windows Media WMA2 CBR audio. | Built-in xWMA reader with Windows Media. Supports WMA2 audio. | WAV or raw PCM in. xWMA or decoded WAV out. | Use an `.xwma` output name or `--xwma`. Set `-b`. Default 48 kbps. Windows profiles determine available rates and channel counts. |
+| **XMA2** `.xma` | Calls your GDK `xma2encode.exe`. Use 16-bit PCM WAV. | Calls the GDK tool. An optional FFmpeg retry can help with incomplete surround output. | File paths for conversion. | `--xma2-tool <path>`. Set quality, block size, speakers, or loops. |
+
+WMA1, WMA2, and xWMA need no separate encoder executable. WMA decoding and
+WMA2/xWMA encoding use the Windows Media runtime. To inspect an XMA2 file
+without the GDK tool, run `WMAEncodeRS input.xma --verbose`.
 
 ## Highlights
 
 - **Memory-safe at the boundary.** All `unsafe` is confined to `src/encoder.rs`
-  and `src/xwma.rs` (the COM/FFI boundary); the crate root sets
+  and the Windows Media reader and writer modules (the COM/FFI boundary); the crate root sets
   `#![deny(unsafe_code)]`, so every other module is *compiler-guaranteed*
   unsafe-free. (Calling the Windows Media SDK requires `unsafe`; it can only be
   isolated and audited, not removed.)
@@ -43,11 +48,11 @@ output**.
 Supported operating systems are **64-bit Windows 10 and Windows 11**. Windows XP,
 Vista, 7, and 8 are not supported. Building requires the Rust toolchain
 (`x86_64-pc-windows-msvc`) and the Windows Media runtime included with Windows.
-No external libraries are required; the `windows` crate binds `wmvcore.dll`
-directly.
+The Windows Media runtime supplies WMA2 and xWMA encoding. The WMA1 code
+builds into the executable. The `xma` feature matches the Windows release.
 
 ```sh
-cargo build --release
+cargo build --locked --release --features xma
 # -> target/release/WMAEncodeRS.exe
 ```
 
@@ -60,12 +65,15 @@ Prebuilt x86-64 binaries are published on the
 WMAEncodeRS <input> [output] [options]
 ```
 
-- `<input>`  — WAV PCM file, or `-` for stdin
-- `[output]` — output file; `.xwma` extension (or `--xwma`) selects xWMA; `-`
-  streams the result to stdout; omitted derives `<input>.wma`
+- Give a WAV file to encode. Give a WMA or xWMA file to decode to WAV.
+- If you omit the output, the program uses the input name with a new extension.
+- Use `-` for WAV or raw PCM stdin when encoding with Windows Media. Use `-`
+  as the output for WMA2, xWMA, or decoded WAV.
+- Give both file paths for XMA2 conversion.
 
 ```sh
-WMAEncodeRS song.wav                      # -> song.wma, WMA Standard CBR 128k
+WMAEncodeRS song.wav out.wma -c wma1 -b 96
+WMAEncodeRS song.wav                      # -> song.wma, WMA2 CBR 128 kbps
 WMAEncodeRS song.wav out.wma -q 75        # VBR quality 75
 WMAEncodeRS song.wav out.wma -c pro -b 192
 WMAEncodeRS song.wav out.wma -c lossless
@@ -91,33 +99,43 @@ identical to Microsoft's `xwmaencode` decoder (sub-LSB boundary differences).
 Also, decoded length may exceed the original — WMA adds encoder-delay padding.
 See more in **Caveats** below.
 
-### xWMA (XAudio2) output
+### xWMA output
 
-`.xwma` output (or `--xwma`) produces a RIFF/XWMA file: WMA2 (Standard) CBR with a
-`dpds` seek table — the format XAudio2 plays directly. It is always WMA2/CBR;
-supported bitrates are 20, 32, 48, 64, 96, 160, 192 kbps (default 48). This
-reimplements **both directions** of Microsoft's `xWMAEncode` natively in Rust
-(no temp tools, no DirectX SDK): PCM→xWMA, and xWMA→WAV (see Decoding above).
+Use `.xwma` as the output extension or add `--xwma`. xWMA uses WMA2 CBR
+and a `dpds` seek table. Run `--print-formats` to find a WMA2 CBR profile
+on your computer. At 48 kbps, `--out-samplerate 44100` can select the
+44.1 kHz profile for a 48 kHz stereo source.
 
-### Piping (Foobar2000 and friends)
+### XMA2 conversion
 
-WMA/ASF can't truly stream to a pipe (the muxer must seek back to patch header
-sizes), so when the output is `-` the result is encoded to a temp file and then
-streamed to stdout. WAV-on-stdin is fully supported — the model Foobar2000's
-converter uses:
+Give a path to your Xbox GDK `xma2encode.exe`. Run `WMAEncodeRS --longhelp`
+to see all encoding and decoding options.
 
-```sh
-cat song.wav | WMAEncodeRS -s - out.wma          # WAV in via stdin
-cat song.wav | WMAEncodeRS -s - -  > out.wma     # WAV in, WMA out via stdout
+```powershell
+WMAEncodeRS input.wav output.xma --xma2-tool ".\xma2encode.exe" --xma2-quality 85
+WMAEncodeRS output.xma --verbose
+WMAEncodeRS output.xma decoded.wav --xma2-tool ".\xma2encode.exe"
+```
+
+### Piping
+
+Run these examples in Command Prompt (`cmd.exe`). Binary data goes to
+stdout. Progress and errors go to stderr. The program finishes writing
+a temporary file before it sends the bytes to stdout.
+
+```bat
+WMAEncodeRS -s - out.wma < song.wav
+WMAEncodeRS -s - - < song.wav > out.wma
+WMAEncodeRS out.wma - > decoded.wav
 ```
 
 ### Options
 
 ```
 --quality <n>, -q <n>   one-pass VBR quality (10,25,50,75,90,98)
---bitrate <n>, -b <n>   bitrate for CBR/two-pass (default 128; xWMA default 48)
+--bitrate <n>, -b <n>   bitrate for CBR/two-pass (WMA1 default 96; WMA2 128; xWMA 48)
 --codec <name>, -c <name>
-                        standard|std (default), professional|pro,
+                        wma1|wmav1, wma2|standard|std (default), professional|pro,
                         lossless|lsl, voice|vox
 --mode <name>, -m <name>
                         cbr (Standard/Pro default without -q), cbr2pass,
@@ -182,8 +200,7 @@ and is not required for two-pass encoding.
 
 ## Notes on WMA behavior
 
-Encoding goes through the Microsoft encoder, so output behaves exactly like
-Windows-produced WMA. A few inherent codec/container traits are *by design* and not
+These notes apply to encoding with Windows Media. A few inherent codec/container traits are *by design* and not
 controllable by any front-end:
 1. CBR leaky-bucket bandwidth limiting (use VBR/2-pass
 to avoid it)
@@ -263,20 +280,6 @@ stereo. The stereo result is then compressed losslessly, but the downmix does
 not preserve the original discrete channel layout.
 
 ## Caveats & technical notes
-
-### WMA vs. xWMA vs. XMA — they are not the same thing
-
-| Format | Container | Codec | Typical use | This tool |
-|---|---|---|---|---|
-| **`.wma`** | ASF | WMA Std/Pro/Lossless/Voice | Windows desktop / media players / general audio | ✅ encode + decode |
-| **`.xwma`** | RIFF | WMA2 only | **XAudio2** game audio (Windows, Xbox One/Series, Xbox 360) | ✅ encode + decode |
-| **`.xma`** | RIFF | **XMA** (a *different* codec) | **Xbox 360 only** (decoded by dedicated 360 hardware) | ❌ not supported |
-
-The common trap: **`.xma` is not WMA.** XMA is a separate, Xbox-360-specific codec (a
-relative of WMA Pro) that has nothing to do with `wmvcore` or the WMA encoder. It can
-only be produced with `xma2encode` from the **Xbox 360 XDK** (a restricted SDK); there
-is no public Windows API/DLL that encodes XMA, so it is out of scope here. `.wma` is for
-general Windows audio; `.xwma` is for XAudio2 game audio.
 
 ### ASF "Play Duration" rounding (foobar2000 length warning)
 
@@ -406,20 +409,28 @@ temporary WAV, which WMAEncodeRS can read once per pass.
 
 ## Two important notes
 
-1. **Don't pipe the output (`-` as output)** in foobar. Use `%d` so foobar gives a real file path — WMA/ASF can't be written to a non-seekable pipe (the muxer must seek back to patch the header). `%d` is the correct, file-based path and works fine.
+1. Use `%d` so foobar2000 can pass its destination file to WMAEncodeRS.
 
 2. **Tags:** leave foobar's converter tagging on as usual — but note WMAEncodeRS can also write tags itself if you pass e.g. `--title "%title%" --artist "%artist%"`. You generally don't need to; foobar tags the output WMA after encoding. If you *do* pass them, foobar substitutes the `%field%` values.
 
 ## Testing & fuzzing
 
-`cargo test` runs unit/regression tests. The untrusted-input parsers (WAV header,
+`cargo test --locked --features xma` runs the release configuration tests. The untrusted-input parsers (WAV header,
 xWMA, CLI) are fuzzed with `cargo-fuzz` (libFuzzer) — see [`fuzz/`](fuzz/). Fuzzing
 found and fixed two robustness bugs in the WAV header parser (a divide-by-zero on a
 zero-channel `fmt` chunk, and a multi-GB allocation from an absurd `fmt` size), both
 now guarded by regression tests. Parsers are `unsafe`-free, so these are
 clean error-returns rather than memory-safety issues.
 
+Run `python tests/cli_io.py target/release/WMAEncodeRS.exe --mutations 512`
+from the source directory. Put FFmpeg and ffprobe on PATH to run the pipe
+and interoperability tests.
+
 ## License
 
-MIT. Original work © 2011 lvqcl; Rust port retains the same license — see
-[`LICENSE`](LICENSE).
+WMAEncodeRS is based on the MIT-licensed WMAEncode by lvqcl. See
+[`LICENSE`](LICENSE). The linked WMA1 library uses LGPL-2.1-or-later. Its
+attribution, source, and license are in [`vendor/wmav1`](vendor/wmav1).
+The release includes the notices and provides the corresponding source
+and build instructions for rebuilding the executable with a modified WMA1
+library.

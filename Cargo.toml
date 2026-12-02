@@ -1,7 +1,8 @@
 [package]
 name = "wmaencoders"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
+license = "MIT AND LGPL-2.1-or-later"
 description = "WMAEncodeRS: command-line Windows Media Audio (and xWMA) encoder, in Rust"
 
 [lib]
@@ -11,6 +12,13 @@ path = "src/lib.rs"
 [[bin]]
 name = "WMAEncodeRS"
 path = "src/main.rs"
+
+[features]
+default = []
+xma = []
+
+[dependencies]
+wmav1-rust = { path = "vendor/wmav1" }
 
 [dependencies.windows]
 version = "0.58"

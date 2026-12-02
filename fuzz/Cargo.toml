@@ -10,6 +10,9 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 
+[features]
+xma = ["wmaencoders/xma"]
+
 [dependencies.wmaencoders]
 path = ".."
 
@@ -30,6 +33,14 @@ bench = false
 [[bin]]
 name = "cli_parse"
 path = "fuzz_targets/cli_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xma2_parse"
+path = "fuzz_targets/xma2_parse.rs"
+required-features = ["xma"]
 test = false
 doc = false
 bench = false

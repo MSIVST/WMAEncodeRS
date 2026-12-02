@@ -10,10 +10,10 @@
 //! and each block is justified with a SAFETY note.
 #![allow(unsafe_code)]
 
+use std::io::Write as _;
+
 use windows::core::{HRESULT, PCWSTR};
-use windows::Win32::Media::WindowsMediaFormat::{
-    WMCreateSyncReader, INSSBuffer, IWMSyncReader,
-};
+use windows::Win32::Media::WindowsMediaFormat::{INSSBuffer, IWMSyncReader, WMCreateSyncReader};
 
 use crate::util::{AppError, Result, ERROR_CANNOT_OPEN_OUTFILE};
 
@@ -43,7 +43,10 @@ pub fn write_from_asf(
     // decoded pass below for the exact total.)
     let (data, mut starts, packet_size) = unsafe { read_packets(&wpath)? };
     if data.is_empty() || packet_size == 0 {
-        return Err(AppError::new("xWMA: no compressed packets produced", ERROR_CANNOT_OPEN_OUTFILE));
+        return Err(AppError::new(
+            "xWMA: no compressed packets produced",
+            ERROR_CANNOT_OPEN_OUTFILE,
+        ));
     }
 
     // Pass 2: decode the stream to PCM to get the exact total decoded byte count.
@@ -51,7 +54,10 @@ pub fn write_from_asf(
 
     // xWMA / RIFF sizes are 32-bit; refuse rather than silently truncate.
     if data.len() as u64 > u32::MAX as u64 || total_bytes > u32::MAX as u64 {
-        return Err(AppError::new("xWMA output too large (>4 GB)", ERROR_CANNOT_OPEN_OUTFILE));
+        return Err(AppError::new(
+            "xWMA output too large (>4 GB)",
+            ERROR_CANNOT_OPEN_OUTFILE,
+        ));
     }
 
     // Build dpds: cumulative decoded bytes at each packet boundary. The boundary
@@ -72,7 +78,7 @@ pub fn write_from_asf(
         dpds.push(v);
         prev = v;
         if std::env::var("XWMA_DEBUG").is_ok() {
-            eprintln!("dpds[{i}] = {v}");
+            let _ = writeln!(std::io::stderr(), "dpds[{i}] = {v}");
         }
     }
 
@@ -102,7 +108,13 @@ unsafe fn read_packets(wpath: &[u16]) -> Result<(Vec<u8>, Vec<u64>, u32)> {
         let (mut time, mut duration) = (0u64, 0u64);
         let (mut flags, mut output_num, mut stream_num) = (0u32, 0u32, 0u16);
         match reader.GetNextSample(
-            1, &mut sample, &mut time, &mut duration, &mut flags, &mut output_num, &mut stream_num,
+            1,
+            &mut sample,
+            &mut time,
+            &mut duration,
+            &mut flags,
+            &mut output_num,
+            &mut stream_num,
         ) {
             Ok(()) => {}
             Err(e) if e.code() == NS_E_NO_MORE_SAMPLES => break,
@@ -138,7 +150,13 @@ unsafe fn decoded_total_bytes(wpath: &[u16]) -> Result<u64> {
         let (mut time, mut duration) = (0u64, 0u64);
         let (mut flags, mut output_num, mut stream_num) = (0u32, 0u32, 0u16);
         match reader.GetNextSample(
-            1, &mut sample, &mut time, &mut duration, &mut flags, &mut output_num, &mut stream_num,
+            1,
+            &mut sample,
+            &mut time,
+            &mut duration,
+            &mut flags,
+            &mut output_num,
+            &mut stream_num,
         ) {
             Ok(()) => {}
             Err(e) if e.code() == NS_E_NO_MORE_SAMPLES => break,
@@ -168,8 +186,7 @@ fn write_riff(
     let data_size: u32 = data.len() as u32;
     let data_pad: u32 = data_size & 1; // RIFF chunks are word-aligned
 
-    let riff_size: u32 =
-        4 + (8 + fmt_size) + (8 + dpds_size) + (8 + data_size + data_pad);
+    let riff_size: u32 = 4 + (8 + fmt_size) + (8 + dpds_size) + (8 + data_size + data_pad);
 
     let mut out: Vec<u8> = Vec::with_capacity((riff_size + 8) as usize);
     out.extend_from_slice(b"RIFF");

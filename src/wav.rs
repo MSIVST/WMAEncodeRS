@@ -115,12 +115,23 @@ impl WavReader {
     /// Parse a WAV header from an in-memory byte slice (used by tests/fuzzing).
     /// Exercises the exact same header parser as `open`.
     pub fn open_bytes(bytes: &[u8], ignore_len: bool) -> Result<Self> {
-        Self::parse_from(Src::Memory(io::Cursor::new(bytes.to_vec())), false, ignore_len, false)
+        Self::parse_from(
+            Src::Memory(io::Cursor::new(bytes.to_vec())),
+            false,
+            ignore_len,
+            false,
+        )
     }
 
-    fn parse_from(mut src: Src, is_stdin: bool, ignore_len: bool, buffer_stdin: bool) -> Result<Self> {
+    fn parse_from(
+        mut src: Src,
+        is_stdin: bool,
+        ignore_len: bool,
+        buffer_stdin: bool,
+    ) -> Result<Self> {
         let mut hdr = [0u8; 12];
-        src.read_exact_buf(&mut hdr).map_err(|_| err_open("Input file is truncated"))?;
+        src.read_exact_buf(&mut hdr)
+            .map_err(|_| err_open("Input file is truncated"))?;
         if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
             return Err(err_open("Not a valid WAV file"));
         }
@@ -132,7 +143,8 @@ impl WavReader {
 
         loop {
             let mut ch = [0u8; 8];
-            src.read_exact_buf(&mut ch).map_err(|_| err_open("Unexpected EOF"))?;
+            src.read_exact_buf(&mut ch)
+                .map_err(|_| err_open("Unexpected EOF"))?;
             let fcc = &ch[0..4];
             let mut chunk_len = u32le(&ch[4..8]) as usize;
 
@@ -150,7 +162,8 @@ impl WavReader {
                     .map_err(|_| err_open("Unexpected EOF in reading WAV header"))?;
                 if chunk_len % 2 == 1 {
                     let mut pad = [0u8; 1];
-                    let _ = src.read_upto(&mut pad);
+                    src.read_exact_buf(&mut pad)
+                        .map_err(|_| err_open("Truncated WAV format chunk"))?;
                 }
 
                 format.format_tag = u16le(&buf[0..2]);
@@ -165,9 +178,6 @@ impl WavReader {
                 if format.n_channels == 0 {
                     return Err(err_open("WAV file has zero channels"));
                 }
-                sample_size =
-                    (format.n_channels as u64 * (format.bits_per_sample as u64).div_ceil(8))
-                        as usize;
 
                 match format.format_tag {
                     WAVE_FORMAT_PCM => {
@@ -176,8 +186,7 @@ impl WavReader {
                             != format.n_channels as u64 * format.bits_per_sample as u64
                         {
                             // e.g. Adobe Audition pads 20-bit samples in 24-bit containers.
-                            format.bits_per_sample =
-                                format.block_align * 8 / format.n_channels;
+                            format.bits_per_sample = format.block_align * 8 / format.n_channels;
                             format.format_tag = WAVE_FORMAT_EXTENSIBLE;
                         }
                         format.channel_mask = guess_channel_mask(format.n_channels);
@@ -206,10 +215,30 @@ impl WavReader {
                         }
                     }
                     _ => {
-                        return Err(err_open("WAV file has unsupported type (must be standard PCM)"));
+                        return Err(err_open(
+                            "WAV file has unsupported type (must be standard PCM)",
+                        ));
                     }
                 }
+                sample_size = (format.n_channels * format.bits_per_sample.div_ceil(8)) as usize;
+                if sample_size == 0
+                    || sample_size != format.block_align as usize
+                    || format.sample_rate == 0
+                    || format.sample_rate.checked_mul(format.block_align)
+                        != Some(format.avg_bytes_per_sec)
+                {
+                    return Err(err_open("Invalid PCM format in WAV header"));
+                }
             } else if fcc == b"data" {
+                if sample_size == 0 {
+                    return Err(err_open("WAV data precedes the format chunk"));
+                }
+                if chunk_len != u32::MAX as usize
+                    && !ignore_len
+                    && !chunk_len.is_multiple_of(sample_size)
+                {
+                    return Err(err_open("WAV data size ends within a PCM frame"));
+                }
                 let data_offset = match &mut src {
                     Src::File(f) => f.stream_position().unwrap_or(0),
                     _ => 0,
@@ -218,7 +247,14 @@ impl WavReader {
                 let (ignore, samples_len) = if data_length == 0xFFFF_FFFF || ignore_len {
                     (true, 0)
                 } else {
-                    (false, if sample_size > 0 { data_length / sample_size as u64 } else { 0 })
+                    (
+                        false,
+                        if sample_size > 0 {
+                            data_length / sample_size as u64
+                        } else {
+                            0
+                        },
+                    )
                 };
 
                 return Ok(WavReader {
@@ -263,18 +299,30 @@ impl WavReader {
         sample_rate: u32,
         buffer_stdin: bool,
     ) -> Result<Self> {
+        if !(1..=u16::MAX as u32).contains(&n_channels) {
+            return Err(err_open("Invalid raw PCM channel count"));
+        }
+        if !(1..=32).contains(&bits_per_sample) {
+            return Err(err_open("Invalid raw PCM bit depth"));
+        }
+        let block_align = n_channels * bits_per_sample.div_ceil(8);
+        let avg_bytes_per_sec = sample_rate
+            .checked_mul(block_align)
+            .filter(|&rate| rate > 0 && block_align <= u16::MAX.into())
+            .ok_or_else(|| err_open("Invalid raw PCM sample rate or frame size"))?;
         let (src, is_stdin) = Self::open_source(name)?;
         let bits = bits_per_sample.div_ceil(8) * 8;
-        let mut format = WavFormat::default();
-        format.format_tag = WAVE_FORMAT_PCM;
-        format.n_channels = n_channels;
-        format.sample_rate = sample_rate;
-        format.block_align = n_channels * bits / 8;
-        format.avg_bytes_per_sec = sample_rate * format.block_align;
-        format.bits_per_sample = bits;
-        format.valid_bits_per_sample = bits;
-        format.channel_mask = guess_channel_mask(n_channels);
-        let sample_size = (n_channels * bits / 8) as usize;
+        let format = WavFormat {
+            format_tag: WAVE_FORMAT_PCM,
+            n_channels,
+            sample_rate,
+            block_align,
+            avg_bytes_per_sec,
+            bits_per_sample: bits,
+            valid_bits_per_sample: bits,
+            channel_mask: guess_channel_mask(n_channels),
+        };
+        let sample_size = block_align as usize;
 
         Ok(WavReader {
             src,
@@ -313,10 +361,11 @@ impl WavReader {
             let f = OpenOptions::new()
                 .read(true)
                 .write(true)
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .open(&path)
-                .map_err(|_| AppError::new("Cannot create temporary file", crate::util::ERROR_SYSTEM))?;
+                .map_err(|_| {
+                    AppError::new("Cannot create temporary file", crate::util::ERROR_SYSTEM)
+                })?;
             self.tee = Some(f);
             self.temp_path = Some(path);
         }
@@ -338,17 +387,31 @@ impl WavReader {
             }
         }
 
-        let want_bytes = nsamples * self.sample_size;
+        let want_bytes = nsamples
+            .checked_mul(self.sample_size)
+            .filter(|&size| size <= buf.len())
+            .ok_or_else(|| err_open("PCM read buffer is too small"))?;
         let got = self
             .src
             .read_upto(&mut buf[..want_bytes])
             .map_err(|_| AppError::new("Error reading input", ERROR_CANNOT_OPEN_INFILE))?;
+        if !self.ignore_len && got < want_bytes {
+            return Err(err_open("PCM data is truncated"));
+        }
+        if !got.is_multiple_of(self.sample_size) {
+            return Err(err_open("PCM data ends within a frame"));
+        }
         let n = got / self.sample_size;
 
-        if self.buffer_stdin && self.is_stdin {
+        if self.buffer_stdin && n != 0 {
             self.ensure_tee()?;
             if let Some(t) = self.tee.as_mut() {
-                let _ = t.write_all(&buf[..n * self.sample_size]);
+                t.write_all(&buf[..got]).map_err(|error| {
+                    AppError::new(
+                        format!("Cannot buffer stdin: {error}"),
+                        crate::util::ERROR_SYSTEM,
+                    )
+                })?;
             }
         }
 
@@ -360,16 +423,19 @@ impl WavReader {
     pub fn rewind(&mut self) -> Result<()> {
         if !self.is_stdin {
             if let Src::File(f) = &mut self.src {
-                f.seek(SeekFrom::Start(self.data_offset))
-                    .map_err(|_| AppError::new("Cannot seek input file", ERROR_CANNOT_OPEN_INFILE))?;
+                f.seek(SeekFrom::Start(self.data_offset)).map_err(|_| {
+                    AppError::new("Cannot seek input file", ERROR_CANNOT_OPEN_INFILE)
+                })?;
             }
-        } else if let Some(t) = self.tee.as_mut() {
-            t.flush().ok();
-            t.seek(SeekFrom::Start(0)).ok();
-            let f = t.try_clone().map_err(|_| {
-                AppError::new("Cannot rewind buffered input", crate::util::ERROR_SYSTEM)
+        } else if let Some(mut tee) = self.tee.take() {
+            tee.seek(SeekFrom::Start(0)).map_err(|error| {
+                AppError::new(
+                    format!("Cannot rewind buffered input: {error}"),
+                    crate::util::ERROR_SYSTEM,
+                )
             })?;
-            self.src = Src::Replay(BufReader::new(f));
+            self.src = Src::Replay(BufReader::new(tee));
+            self.buffer_stdin = false;
         }
         self.samples_read = 0;
         Ok(())

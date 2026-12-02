@@ -25,7 +25,10 @@ pub struct AppError {
 
 impl AppError {
     pub fn new(message: impl Into<String>, code: i32) -> Self {
-        AppError { message: message.into(), code }
+        AppError {
+            message: message.into(),
+            code,
+        }
     }
 }
 
@@ -39,7 +42,10 @@ impl std::error::Error for AppError {}
 
 impl From<windows::core::Error> for AppError {
     fn from(e: windows::core::Error) -> Self {
-        AppError::new(format!("WMA encoder returns error ({})", e.message()), ERROR_ENCODER)
+        AppError::new(
+            format!("WMA encoder returns error ({})", e.message()),
+            ERROR_ENCODER,
+        )
     }
 }
 
@@ -66,9 +72,8 @@ const KSAUDIO_SPEAKER_5POINT1_SURROUND: u32 = SPEAKER_FRONT_LEFT
     | SPEAKER_LOW_FREQUENCY
     | SPEAKER_SIDE_LEFT
     | SPEAKER_SIDE_RIGHT;
-const KSAUDIO_SPEAKER_7POINT1_SURROUND: u32 = KSAUDIO_SPEAKER_5POINT1_SURROUND
-    | SPEAKER_BACK_LEFT
-    | SPEAKER_BACK_RIGHT;
+const KSAUDIO_SPEAKER_7POINT1_SURROUND: u32 =
+    KSAUDIO_SPEAKER_5POINT1_SURROUND | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
 
 /// Guess a channel mask from the channel count (mirrors `guessChannelMask`).
 pub fn guess_channel_mask(channels: u32) -> u32 {
@@ -97,7 +102,13 @@ pub struct Progress {
 
 impl Progress {
     pub fn new() -> Self {
-        Progress { message: String::new(), samplerate: 0, total_samples: 0, seconds: 0, percent: 0 }
+        Progress {
+            message: String::new(),
+            samplerate: 0,
+            total_samples: 0,
+            seconds: 0,
+            percent: 0,
+        }
     }
 
     pub fn init(&mut self, message: &str, samplerate: u64, total_samples: i64) {
@@ -109,7 +120,7 @@ impl Progress {
     }
 
     pub fn begin(&self) {
-        eprint!("\r{}...", self.message);
+        let _ = write!(std::io::stderr(), "\r{}...", self.message);
         let _ = std::io::stderr().flush();
     }
 
@@ -118,21 +129,27 @@ impl Progress {
             let curr_percent = (100.0 * curr_samples as f64 / self.total_samples as f64) as i64;
             if curr_percent >= self.percent + 5 {
                 self.percent = curr_percent;
-                eprint!("\r{}... {}%", self.message, self.percent);
+                let _ = write!(std::io::stderr(), "\r{}... {}%", self.message, self.percent);
                 let _ = std::io::stderr().flush();
             }
         } else if self.samplerate != 0 {
             let curr_sec = curr_samples / self.samplerate as i64;
             if curr_sec >= self.seconds + 10 {
                 self.seconds = curr_sec;
-                eprint!("\r{}... {}:{:02}", self.message, curr_sec / 60, curr_sec % 60);
+                let _ = write!(
+                    std::io::stderr(),
+                    "\r{}... {}:{:02}",
+                    self.message,
+                    curr_sec / 60,
+                    curr_sec % 60
+                );
                 let _ = std::io::stderr().flush();
             }
         }
     }
 
     pub fn done(&self) {
-        eprintln!("\r{}... done!    ", self.message);
+        let _ = writeln!(std::io::stderr(), "\r{}... done!    ", self.message);
     }
 }
 

@@ -8,6 +8,7 @@ pub enum Codec {
     Undef,
     Voice,
     Standard,
+    Wma1,
     Professional,
     Lossless,
 }
@@ -19,6 +20,19 @@ pub enum Mode {
     Cbr2pass,
     Vbr,
     Abr2pass,
+}
+
+#[cfg(feature = "xma")]
+#[derive(Default, PartialEq, Eq)]
+pub struct Xma2EncodeOptions {
+    pub quality: Option<u16>,
+    pub block_size: Option<u16>,
+    pub filter_high_frequencies: bool,
+    pub loop_whole_file: bool,
+    pub use_loop_points: bool,
+    pub speakers: Vec<String>,
+    pub pcm_output: Option<String>,
+    pub measure_time: bool,
 }
 
 pub struct Params {
@@ -47,6 +61,14 @@ pub struct Params {
     pub silent: bool,
     pub verbose: bool,
     pub xwma: bool,
+    #[cfg(feature = "xma")]
+    pub xma2_tool: Option<String>,
+    #[cfg(feature = "xma")]
+    pub xma2_ffmpeg: Option<String>,
+    #[cfg(feature = "xma")]
+    pub xma2_stream_channels: Option<Vec<u16>>,
+    #[cfg(feature = "xma")]
+    pub xma2_encode: Xma2EncodeOptions,
 
     pub blocksize: i32,
 
@@ -80,6 +102,14 @@ impl Default for Params {
             silent: false,
             verbose: false,
             xwma: false,
+            #[cfg(feature = "xma")]
+            xma2_tool: None,
+            #[cfg(feature = "xma")]
+            xma2_ffmpeg: None,
+            #[cfg(feature = "xma")]
+            xma2_stream_channels: None,
+            #[cfg(feature = "xma")]
+            xma2_encode: Xma2EncodeOptions::default(),
             blocksize: 0,
             source_name: None,
             dest_name: None,
@@ -89,22 +119,34 @@ impl Default for Params {
     }
 }
 
-// atoi-like: parse a leading (optionally signed) integer, 0 on failure.
-fn atoi(s: &str) -> i32 {
-    let s = s.trim_start();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
-        i += 1;
-    }
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    s[..i].parse().unwrap_or(0)
+fn integer(value: &str, option: &str) -> Result<i32> {
+    value.trim().parse().map_err(|_| {
+        AppError::new(
+            format!("Invalid number for {option}: {value}"),
+            ERROR_INCORRECT_ARGS,
+        )
+    })
 }
 
 fn missing(opt: &str) -> AppError {
-    AppError::new(format!("Option '{opt}' requires an argument"), ERROR_INCORRECT_ARGS)
+    AppError::new(
+        format!("Option '{opt}' requires an argument"),
+        ERROR_INCORRECT_ARGS,
+    )
+}
+
+#[cfg(feature = "xma")]
+fn xma2_number(value: &str, option: &str, min: u16, max: u16) -> Result<u16> {
+    value
+        .parse::<u16>()
+        .ok()
+        .filter(|n| (min..=max).contains(n))
+        .ok_or_else(|| {
+            AppError::new(
+                format!("{option} requires an integer in {min}..={max}"),
+                ERROR_INCORRECT_ARGS,
+            )
+        })
 }
 
 impl Params {
@@ -152,11 +194,24 @@ impl Params {
                 match name {
                     "codec" => p.set_codec(&value_for!("--codec", inline))?,
                     "mode" => p.set_mode(&value_for!("--mode", inline))?,
-                    "out-samplerate" => p.out_samplerate = atoi(&value_for!("--out-samplerate", inline)),
-                    "out-channels" => p.out_channels = atoi(&value_for!("--out-channels", inline)),
-                    "out-bitdepth" => p.out_bitdepth = atoi(&value_for!("--out-bitdepth", inline)),
-                    "quality" => p.quality = atoi(&value_for!("--quality", inline)),
-                    "bitrate" => p.bitrate = atoi(&value_for!("--bitrate", inline)),
+                    "out-samplerate" => {
+                        p.out_samplerate =
+                            integer(&value_for!("--out-samplerate", inline), "--out-samplerate")?
+                    }
+                    "out-channels" => {
+                        p.out_channels =
+                            integer(&value_for!("--out-channels", inline), "--out-channels")?
+                    }
+                    "out-bitdepth" => {
+                        p.out_bitdepth =
+                            integer(&value_for!("--out-bitdepth", inline), "--out-bitdepth")?
+                    }
+                    "quality" => {
+                        p.quality = integer(&value_for!("--quality", inline), "--quality")?
+                    }
+                    "bitrate" => {
+                        p.bitrate = integer(&value_for!("--bitrate", inline), "--bitrate")?
+                    }
                     "ignorelength" => p.ignorelength = true,
                     "bufferstdin" => p.bufferstdin = true,
                     "priority" | "nice" => p.priority = true,
@@ -166,29 +221,147 @@ impl Params {
                     "print-formats" | "formats" => p.print_formats = true,
                     "silent" => p.silent = true,
                     "xwma" => p.xwma = true,
+                    "wmav1-tool" | "xwma-tool" => {
+                        return Err(AppError::new(
+                            format!(
+                                "--{name} was removed. Use -c wma1 for WMA1 or --xwma for xWMA"
+                            ),
+                            ERROR_INCORRECT_ARGS,
+                        ));
+                    }
+                    #[cfg(feature = "xma")]
+                    "xma2-tool" => p.xma2_tool = Some(value_for!("--xma2-tool", inline)),
+                    #[cfg(feature = "xma")]
+                    "xma2-ffmpeg" => p.xma2_ffmpeg = Some(value_for!("--xma2-ffmpeg", inline)),
+                    #[cfg(feature = "xma")]
+                    "xma2-quality" => {
+                        p.xma2_encode.quality = Some(xma2_number(
+                            &value_for!("--xma2-quality", inline),
+                            "--xma2-quality",
+                            1,
+                            100,
+                        )?);
+                    }
+                    #[cfg(feature = "xma")]
+                    "xma2-block-size" => {
+                        p.xma2_encode.block_size = Some(xma2_number(
+                            &value_for!("--xma2-block-size", inline),
+                            "--xma2-block-size",
+                            2,
+                            8190,
+                        )?);
+                    }
+                    #[cfg(feature = "xma")]
+                    "xma2-filter-high-frequencies" => p.xma2_encode.filter_high_frequencies = true,
+                    #[cfg(feature = "xma")]
+                    "xma2-loop-whole-file" => p.xma2_encode.loop_whole_file = true,
+                    #[cfg(feature = "xma")]
+                    "xma2-use-loop-points" => p.xma2_encode.use_loop_points = true,
+                    #[cfg(feature = "xma")]
+                    "xma2-speaker" => {
+                        let speaker = value_for!("--xma2-speaker", inline).to_ascii_uppercase();
+                        if !matches!(
+                            speaker.as_str(),
+                            "L" | "R" | "C" | "LFE" | "LS" | "RS" | "LB" | "RB"
+                        ) {
+                            return Err(AppError::new(
+                                "Invalid --xma2-speaker position",
+                                ERROR_INCORRECT_ARGS,
+                            ));
+                        }
+                        p.xma2_encode.speakers.push(speaker);
+                    }
+                    #[cfg(feature = "xma")]
+                    "xma2-pcm-output" => {
+                        p.xma2_encode.pcm_output = Some(value_for!("--xma2-pcm-output", inline));
+                    }
+                    #[cfg(feature = "xma")]
+                    "xma2-measure-time" => p.xma2_encode.measure_time = true,
+                    #[cfg(feature = "xma")]
+                    "xma2-stream-channels" => {
+                        let layout = value_for!("--xma2-stream-channels", inline);
+                        p.xma2_stream_channels = Some(
+                            layout
+                                .split(',')
+                                .map(|count| {
+                                    match count {
+                            "1" => Ok(1),
+                            "2" => Ok(2),
+                            _ => Err(AppError::new(
+                                "--xma2-stream-channels requires a comma-separated list of 1 or 2",
+                                ERROR_INCORRECT_ARGS,
+                            )),
+                        }
+                                })
+                                .collect::<Result<_>>()?,
+                        );
+                    }
+                    #[cfg(not(feature = "xma"))]
+                    other if other.starts_with("xma2-") => {
+                        return Err(AppError::new(
+                            format!("--{name} requires a build with --features xma"),
+                            ERROR_INCORRECT_ARGS,
+                        ));
+                    }
                     "raw" => p.raw_input = true,
-                    "raw-samplerate" => p.raw_samplerate = atoi(&value_for!("--raw-samplerate", inline)),
-                    "raw-channels" => p.raw_channels = atoi(&value_for!("--raw-channels", inline)),
-                    "raw-bitdepth" => p.raw_bitdepth = atoi(&value_for!("--raw-bitdepth", inline)),
-                    "blocksize" => p.blocksize = atoi(&value_for!("--blocksize", inline)),
+                    "raw-samplerate" => {
+                        p.raw_samplerate =
+                            integer(&value_for!("--raw-samplerate", inline), "--raw-samplerate")?
+                    }
+                    "raw-channels" => {
+                        p.raw_channels =
+                            integer(&value_for!("--raw-channels", inline), "--raw-channels")?
+                    }
+                    "raw-bitdepth" => {
+                        p.raw_bitdepth =
+                            integer(&value_for!("--raw-bitdepth", inline), "--raw-bitdepth")?
+                    }
+                    "blocksize" => {
+                        p.blocksize = integer(&value_for!("--blocksize", inline), "--blocksize")?
+                    }
                     "title" => p.tags.push(("Title".into(), value_for!("--title", inline))),
-                    "tracknumber" => p.tags.push(("WM/TrackNumber".into(), value_for!("--tracknumber", inline))),
-                    "artist" => p.tags.push(("Author".into(), value_for!("--artist", inline))),
-                    "album" => p.tags.push(("WM/AlbumTitle".into(), value_for!("--album", inline))),
-                    "year" => p.tags.push(("WM/Year".into(), value_for!("--year", inline))),
-                    "genre" => p.tags.push(("WM/Genre".into(), value_for!("--genre", inline))),
-                    "composer" => p.tags.push(("WM/Composer".into(), value_for!("--composer", inline))),
-                    "albumartist" => p.tags.push(("WM/AlbumArtist".into(), value_for!("--albumartist", inline))),
-                    "discnumber" => p.tags.push(("WM/PartOfSet".into(), value_for!("--discnumber", inline))),
-                    "comment" => p.tags.push(("Description".into(), value_for!("--comment", inline))),
+                    "tracknumber" => p
+                        .tags
+                        .push(("WM/TrackNumber".into(), value_for!("--tracknumber", inline))),
+                    "artist" => p
+                        .tags
+                        .push(("Author".into(), value_for!("--artist", inline))),
+                    "album" => p
+                        .tags
+                        .push(("WM/AlbumTitle".into(), value_for!("--album", inline))),
+                    "year" => p
+                        .tags
+                        .push(("WM/Year".into(), value_for!("--year", inline))),
+                    "genre" => p
+                        .tags
+                        .push(("WM/Genre".into(), value_for!("--genre", inline))),
+                    "composer" => p
+                        .tags
+                        .push(("WM/Composer".into(), value_for!("--composer", inline))),
+                    "albumartist" => p
+                        .tags
+                        .push(("WM/AlbumArtist".into(), value_for!("--albumartist", inline))),
+                    "discnumber" => p
+                        .tags
+                        .push(("WM/PartOfSet".into(), value_for!("--discnumber", inline))),
+                    "comment" => p
+                        .tags
+                        .push(("Description".into(), value_for!("--comment", inline))),
                     "tag" => {
                         let kv = value_for!("--tag", inline);
                         match kv.split_once('=') {
-                            Some((n, v)) if !n.is_empty() => p.tags.push((n.to_string(), v.to_string())),
+                            Some((n, v)) if !n.is_empty() => {
+                                p.tags.push((n.to_string(), v.to_string()))
+                            }
                             _ => p.tags.push((kv, String::new())),
                         }
                     }
-                    other => eprintln!("Unknown option: --{other}"),
+                    other => {
+                        return Err(AppError::new(
+                            format!("Unknown option: --{other}"),
+                            ERROR_INCORRECT_ARGS,
+                        ));
+                    }
                 }
                 i += 1;
                 continue;
@@ -200,18 +373,41 @@ impl Params {
             for (idx, c) in chars.iter().enumerate() {
                 let rest: Option<String> = {
                     let r: String = chars[idx + 1..].iter().collect();
-                    if r.is_empty() { None } else { Some(r) }
+                    if r.is_empty() {
+                        None
+                    } else {
+                        Some(r)
+                    }
                 };
                 match c {
                     'h' => p.help = true,
                     'i' => p.ignorelength = true,
                     's' => p.silent = true,
                     'v' => p.verbose = true,
-                    'q' => { p.quality = atoi(&value_for!("-q", rest)); consumed_value = true; }
-                    'b' => { p.bitrate = atoi(&value_for!("-b", rest)); consumed_value = true; }
-                    'c' => { let v = value_for!("-c", rest); p.set_codec(&v)?; consumed_value = true; }
-                    'm' => { let v = value_for!("-m", rest); p.set_mode(&v)?; consumed_value = true; }
-                    other => eprintln!("Unknown option: -{other}"),
+                    'q' => {
+                        p.quality = integer(&value_for!("-q", rest), "-q")?;
+                        consumed_value = true;
+                    }
+                    'b' => {
+                        p.bitrate = integer(&value_for!("-b", rest), "-b")?;
+                        consumed_value = true;
+                    }
+                    'c' => {
+                        let v = value_for!("-c", rest);
+                        p.set_codec(&v)?;
+                        consumed_value = true;
+                    }
+                    'm' => {
+                        let v = value_for!("-m", rest);
+                        p.set_mode(&v)?;
+                        consumed_value = true;
+                    }
+                    other => {
+                        return Err(AppError::new(
+                            format!("Unknown option: -{other}"),
+                            ERROR_INCORRECT_ARGS,
+                        ));
+                    }
                 }
                 if consumed_value {
                     break;
@@ -220,6 +416,12 @@ impl Params {
             i += 1;
         }
 
+        if positionals.len() > 2 {
+            return Err(AppError::new(
+                "Expected one input and at most one output",
+                ERROR_INCORRECT_ARGS,
+            ));
+        }
         if let Some(s) = positionals.first() {
             p.source_name = Some(s.clone());
         }
@@ -246,7 +448,8 @@ impl Params {
     fn set_codec(&mut self, v: &str) -> Result<()> {
         self.codec = match v {
             "voice" | "vox" => Codec::Voice,
-            "std" | "standard" => Codec::Standard,
+            "wma2" | "wmav2" | "std" | "standard" => Codec::Standard,
+            "wma1" | "wmav1" => Codec::Wma1,
             "pro" | "professional" => Codec::Professional,
             "lsl" | "lossless" => Codec::Lossless,
             _ => return Err(AppError::new("Invalid codec", ERROR_INCORRECT_ARGS)),
